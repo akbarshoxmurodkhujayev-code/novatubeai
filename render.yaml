@@ -12,11 +12,15 @@ services:
         value: "24"
       - key: NODE_ENV
         value: production
+      # Use the application database in the URI. Its database user needs read/write and index permissions.
       - key: MONGO_URI
         sync: false
       - key: JWT_SECRET
         sync: false
       - key: CLIENT_URL
         sync: false
+      # Set the verified number of trusted proxy hops (0–3).
       - key: TRUST_PROXY_HOPS
         sync: false
+      # Optional seed: set both ADMIN_EMAIL and ADMIN_PASSWORD in the dashboard when creating an admin.
+      # ADMIN_NAME is optional. Existing accounts are kept unchanged.

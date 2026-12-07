@@ -1,3 +1,5 @@
+const { StartupError } = require("./startupDiagnostics");
+
 const production = process.env.NODE_ENV === "production";
 const SESSION_COOKIE = "novatube_token";
 const SESSION_AGE_MS = 7 * 24 * 60 * 60 * 1000;
@@ -22,6 +24,12 @@ function isAllowedOrigin(origin) {
   return allowedOrigins.has(origin) || (!production && localhost.test(origin));
 }
 
+function trustProxyHops() {
+  const value = process.env.TRUST_PROXY_HOPS || "0";
+  if (!/^[0-3]$/.test(value)) throw new StartupError("expected_integer_between_0_and_3", "TRUST_PROXY_HOPS");
+  return Number(value);
+}
+
 function cookieOptions() {
   const sameSite = production && process.env.SESSION_COOKIE_SAME_SITE === "none" ? "none" : "lax";
   return { httpOnly: true, secure: production, sameSite, path: "/" };
@@ -35,4 +43,4 @@ function clearSession(res) {
   res.clearCookie(SESSION_COOKIE, cookieOptions());
 }
 
-module.exports = { production, SESSION_COOKIE, httpOrigin, isAllowedOrigin, hasClientOrigin: () => allowedOrigins.size > 0, setSession, clearSession };
+module.exports = { production, SESSION_COOKIE, httpOrigin, isAllowedOrigin, trustProxyHops, hasClientOrigin: () => allowedOrigins.size > 0, setSession, clearSession };

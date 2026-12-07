@@ -3,15 +3,13 @@ const cors = require("cors");
 const helmet = require("helmet");
 const cookieParser = require("cookie-parser");
 const mongoose = require("mongoose");
-const { isAllowedOrigin } = require("./config/http");
+const { isAllowedOrigin, trustProxyHops } = require("./config/http");
 const apiLimiter = require("./middleware/rateLimits");
 const { requestContext, verifyBrowserOrigin } = require("./middleware/requestSecurity");
 const { avatarDirectory } = require("./services/avatarStorage");
 
 const app = express();
-const trustedHops = process.env.TRUST_PROXY_HOPS || "0";
-if (!/^[0-3]$/.test(trustedHops)) throw new Error("TRUST_PROXY_HOPS must be between 0 and 3");
-app.set("trust proxy", Number(trustedHops));
+app.set("trust proxy", trustProxyHops());
 app.locals.draining = false;
 
 app.use(requestContext);

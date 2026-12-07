@@ -11,7 +11,7 @@ Client: React + Vite + Redux Toolkit. Server: Express + MongoDB + JWT (cookie).
 - Email tasdiqlash va parolni tiklash havolalari uchun `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASS` va provayderda tasdiqlangan `EMAIL_FROM` qiymatini kiriting. Havolalar bir martalik va 30 daqiqa amal qiladi.
 - Google orqali kirish uchun Google Cloud Console'da OAuth Web client yarating. Client ID'ni `server/.env` dagi `GOOGLE_CLIENT_ID` va `client/.env` dagi `VITE_GOOGLE_CLIENT_ID` ga kiriting; frontend originini OAuth client'ning authorized JavaScript origins qismiga qo'shing.
 - Backendda frontend originini `CLIENT_URL` sifatida belgilang. Bu emaildagi tasdiqlash va parol tiklash havolalarini yaratadi.
-- Admin hisobi avtomatik yaratilishi uchun `ADMIN_PASSWORD` ni alohida kuchli parolga sozlang; bo'sh qoldirilsa, standart admin paroli yaratilmaydi.
+- Yangi admin hisobi uchun `ADMIN_EMAIL` va `ADMIN_PASSWORD` birga beriladi. Parol oddiy andozalardan xoli, kamida 8 belgi va ko‘pi bilan 72 UTF-8 bayt bo‘lsin. Harf, raqam hamda katta harf yoki maxsus belgi ishlating. `ADMIN_NAME` ixtiyoriy, uzunligi 2–50 belgi. Mavjud hisobning roli va paroli avtomatik o‘zgartirilmaydi.
 - SMTP sozlamasini maxfiy qiymatlarni chiqarmasdan tekshirish: `cd server` va `npm run verify:smtp`. Brevo 535 qaytarsa, `SMTP_USER` Brevo SMTP login bo'lishi, `SMTP_PASS` esa SMTP key bo'lishi kerak (Brevo web API key emas); `.env` ni yangilab backendni qayta ishga tushiring.
 Kalitlar faqat serverda turadi, brauzerga chiqmaydi.
 
@@ -52,6 +52,10 @@ Brauzer sessiyasi uchun frontend va API’ni bitta saytning HTTPS subdomenlarida
 Avatar uchun `PUBLIC_API_ORIGIN` tashqi HTTPS originini belgilaydi. Render o‘zi e’lon qiladigan origin ishlatilsa `RENDER_EXTERNAL_URL` ham qo‘llanadi. Persist disk mavjud bo‘lsa, `AVATAR_UPLOAD_DIR` ni disk ichidagi yoziladigan papkaga sozlang va eski fayllarni o‘sha joyga ko‘chiring. Lokal ishlashda mavjud uploads papkasi ishlatiladi. Render diskisiz restart yoki deploydan keyin yuklangan fayllar saqlanishi kafolatlanmaydi.
 
 OpenRouter chat javoblarini oqimda yuboradi. Anthropic bilan ayni chat javobi tayyor bo‘lganida yuboriladi. Provayder yoki proksi uzilgan so‘rovni qancha tez bekor qilishi foydalanilayotgan integratsiyaga bog‘liq.
+
+### Render startup loglari
+
+`server_start_failed` logida `stage`, `reason`, kerak bo‘lsa `variable` va MongoDB yoki tarmoq xatosining tanilgan `code` qiymati chiqadi. Startup MongoDB bilan aloqa, `users` kolleksiyasini o‘qish va indekslar initsializatsiyasi, ixtiyoriy admin seed hamda HTTP portini alohida tekshiradi. `mongodb_permission_denied` chiqsa, Atlas Database Access bo‘limida URI tanlagan ilova bazasi uchun database user’ga `readWrite` yoki teng maxsus ruxsatlar bering. `ADMIN_EMAIL` yoki `ADMIN_PASSWORD` dan bittasi yetishmasa, ixtiyoriy seed logda `optional_admin_seed_incomplete` deb ko‘rsatiladi.
 
 ### Tekshiruv buyruqlari
 

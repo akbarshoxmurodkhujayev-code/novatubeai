@@ -1,11 +1,19 @@
 const mongoose = require("mongoose");
+const { StartupError } = require("./startupDiagnostics");
+
+function validateMongoUri() {
+  const uri = process.env.MONGO_URI;
+  if (!uri?.trim()) throw new StartupError("required_value_missing", "MONGO_URI");
+  if (!/^mongodb(?:\+srv)?:\/\//.test(uri)) throw new StartupError("expected_mongodb_connection_uri", "MONGO_URI");
+  return uri;
+}
 
 async function connectDB() {
-  if (!process.env.MONGO_URI) throw new Error("MONGO_URI sozlanmagan");
-  await mongoose.connect(process.env.MONGO_URI, {
+  await mongoose.connect(validateMongoUri(), {
     serverSelectionTimeoutMS: 10_000,
     socketTimeoutMS: 45_000
   });
+  await mongoose.connection.db.command({ ping: 1 });
 }
 
-module.exports = connectDB;
+module.exports = { connectDB, validateMongoUri };
