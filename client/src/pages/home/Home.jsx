@@ -17,7 +17,7 @@ export default function Home() {
   const navigate = useNavigate();
   const [cat, setCat] = useState(chips[0]);
   const [ask, setAsk] = useState("");
-  const [shortsVisible, setShortsVisible] = useState(() => typeof IntersectionObserver === "undefined");
+  const [shortsVisible, setShortsVisible] = useState(false);
   const pullStart = useRef(0);
   const pullDistanceRef = useRef(0);
   const refreshingRef = useRef(false);
@@ -82,9 +82,9 @@ export default function Home() {
       </div>
       <div className="home-shorts-grid">
         {shortsFeed.items.slice(0, 8).map((short) => (
-          <Link key={short.id} to={`/watch/${short.id}`} className="home-short-card" aria-label={short.title}>
+          <Link key={short.id} to="/shorts" className="home-short-card" aria-label={short.title}>
             <div className="home-short-thumb">
-              <img src={short.thumb} alt="" loading="lazy" decoding="async" />
+              <img src={short.thumb} alt="" loading="lazy" />
               <span className="home-short-play">▶</span>
             </div>
             <h3>{short.title}</h3>

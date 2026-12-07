@@ -49,16 +49,16 @@ export default function useYT(path, params = {}, enabled = true) {
   }, [enabled, load]);
 
   const loadMore = useCallback(async () => {
-    if (!enabled || !state.next || state.loading || loadingMore.current) return;
+    if (!state.next || state.loading || loadingMore.current) return;
     loadingMore.current = true;
     try {
       await load(state.next);
     } finally {
       loadingMore.current = false;
     }
-  }, [enabled, load, state.loading, state.next]);
+  }, [load, state.loading, state.next]);
 
-  const reload = useCallback(() => { if (enabled) return load(); }, [enabled, load]);
+  const reload = useCallback(() => load(), [load]);
 
   return { ...state, loadMore, reload };
 }
