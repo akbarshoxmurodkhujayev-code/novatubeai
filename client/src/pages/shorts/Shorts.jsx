@@ -78,10 +78,10 @@ const makeRefreshKey = () => {
 export default function Shorts() {
   const userId = useSelector((state) => state.auth.user?.id);
   const location = useLocation();
-  const [refreshNonce, setRefreshNonce] = useState(() => makeRefreshKey());
-  const refreshKey = `${location.key}-${refreshNonce}`;
+  const [refreshNonce] = useState(makeRefreshKey);
+  const refreshKey = `${refreshNonce}-${location.key}`;
   const feed = useYT("/yt/shorts", { refresh: refreshKey, refreshSeed: refreshKey });
-  const { items, next, loading, error, loadMore } = feed;
+  const { items, next, loading, error, loadMore, reload } = feed;
   const [activeSelection, setActiveSelection] = useState({ key: "", index: 0 });
   const active = activeSelection.key === refreshKey ? activeSelection.index : 0;
   const [muted, setMuted] = useState(true);
@@ -97,24 +97,6 @@ export default function Shorts() {
   }, [refreshKey]);
 
   useEffect(() => {
-    const refreshOnReturn = () => {
-      if (document.visibilityState === "visible") setRefreshNonce(makeRefreshKey());
-    };
-    const onPageShow = (event) => {
-      if (event.persisted) setRefreshNonce(makeRefreshKey());
-    };
-
-    window.addEventListener("focus", refreshOnReturn);
-    window.addEventListener("pageshow", onPageShow);
-    document.addEventListener("visibilitychange", refreshOnReturn);
-    return () => {
-      window.removeEventListener("focus", refreshOnReturn);
-      window.removeEventListener("pageshow", onPageShow);
-      document.removeEventListener("visibilitychange", refreshOnReturn);
-    };
-  }, []);
-
-  useEffect(() => {
     if (activeVideo) recordWatchedVideo(activeVideo, userId);
   }, [activeVideo, userId]);
 
@@ -125,25 +107,29 @@ export default function Shorts() {
   useEffect(() => {
     const scrollBox = box.current;
     if (!scrollBox || !items.length) return;
+    let frame = null;
+    const update = () => {
+      frame = null;
+      const first = nodes.current[0];
+      if (!first?.offsetHeight) return;
+      const center = scrollBox.scrollTop + scrollBox.clientHeight / 2;
+      const firstCenter = first.offsetTop + first.offsetHeight / 2;
+      const index = Math.min(items.length - 1, Math.max(0, Math.round((center - firstCenter) / first.offsetHeight)));
+      setActiveSelection((current) => current.index === index && current.key === refreshKey
+        ? current : { key: refreshKey, index });
+      if (next && !loading && !error && index >= items.length - 3) loadMore();
+    };
     const onScroll = () => {
-      const boxCenter = scrollBox.getBoundingClientRect().top + scrollBox.clientHeight / 2;
-      let closestIndex = 0;
-      let closestDistance = Infinity;
-      nodes.current.forEach((node, index) => {
-        if (!node) return;
-        const rect = node.getBoundingClientRect();
-        const distance = Math.abs(rect.top + rect.height / 2 - boxCenter);
-        if (distance < closestDistance) {
-          closestDistance = distance;
-          closestIndex = index;
-        }
-      });
-      setActiveSelection({ key: refreshKey, index: closestIndex });
-      if (next && !loading && !error && closestIndex >= items.length - 3) loadMore();
+      if (frame === null) frame = window.requestAnimationFrame(update);
     };
     scrollBox.addEventListener("scroll", onScroll, { passive: true });
+    window.addEventListener("resize", onScroll);
     onScroll();
-    return () => scrollBox.removeEventListener("scroll", onScroll);
+    return () => {
+      scrollBox.removeEventListener("scroll", onScroll);
+      window.removeEventListener("resize", onScroll);
+      if (frame !== null) window.cancelAnimationFrame(frame);
+    };
   }, [error, items.length, loadMore, loading, next, refreshKey]);
 
   const go = useCallback((d) => {
@@ -153,13 +139,13 @@ export default function Shorts() {
 
   useEffect(() => {
     const onKey = (e) => {
-      if (["INPUT", "TEXTAREA"].includes(e.target.tagName)) return;
+      if (drawer || e.target.closest?.("input, textarea, select, [contenteditable=true]")) return;
       if (e.key === "ArrowDown") { e.preventDefault(); go(1); }
       if (e.key === "ArrowUp") { e.preventDefault(); go(-1); }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [go]);
+  }, [drawer, go]);
 
   const command = (func) =>
     frame.current?.contentWindow?.postMessage(JSON.stringify({ event: "command", func, args: [] }), "https://www.youtube.com");
@@ -174,10 +160,9 @@ export default function Shorts() {
 
   return (
     <div className="shorts-feed" ref={box}>
-      {error && <div className="notice error"><p>{error}</p><button className="btn ghost" onClick={() => window.location.reload()}>Qayta urinish</button></div>}
+      {error && <div className="notice error"><p>{error}</p><button className="btn ghost" onClick={next ? loadMore : reload}>Qayta urinish</button></div>}
       {!error && loading && items.length === 0 && <p className="muted shorts-msg">Shorts yuklanmoqda...</p>}
       {!loading && !error && items.length === 0 && <p className="muted shorts-msg">Hozircha shorts topilmadi.</p>}
-      {loading && items.length > 0 && <p className="muted shorts-loading">Keyingi Shorts yuklanmoqda...</p>}
 
       {items.map((v, i) => (
         <Short
@@ -193,7 +178,8 @@ export default function Shorts() {
           onLoad={onLoad}
         />
       ))}
-      {next && !loading && (
+      {loading && items.length > 0 && <p className="muted shorts-loading">Keyingi Shorts yuklanmoqda...</p>}
+      {next && !loading && !error && (
         <div className="shorts-more">
           <button className="btn ghost" onClick={loadMore}>Yana Shorts yuklash</button>
         </div>

@@ -23,6 +23,6 @@ const aiConversationSchema = new mongoose.Schema({
 
 aiConversationSchema.index({ user: 1, externalId: 1 }, { unique: true });
 aiConversationSchema.index({ user: 1, archived: 1, deletedAt: 1, clientUpdatedAt: -1 });
-aiConversationSchema.index({ title: "text", "messages.content": "text" });
+aiConversationSchema.index({ user: 1, clientUpdatedAt: -1, _id: -1 });
 
 module.exports = mongoose.model("AIConversation", aiConversationSchema);

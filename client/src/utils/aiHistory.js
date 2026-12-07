@@ -1,4 +1,5 @@
 const SESSION_MS = 30 * 60 * 1000;
+const newSessionId = () => `ai-${Date.now()}-${crypto.randomUUID?.() || Math.random().toString(36).slice(2)}`;
 
 export function aiDraftKey(userId, scope, sessionId) {
   return `newtube-ai-draft:${userId || "local"}:${scope || "general"}:${sessionId}`;
@@ -46,13 +47,13 @@ export function getOrCreateAiSession(scope = "general") {
   const active = sessions.find((session) => session.active);
 
   if (!active) {
-    const session = { id: `ai-${now}`, title: "Yangi suhbat", messages: [], active: true, createdAt: now, updatedAt: now };
+    const session = { id: newSessionId(), title: "Yangi suhbat", messages: [], active: true, createdAt: now, updatedAt: now };
     saveAiHistory(scope, [session, ...sessions.map((item) => ({ ...item, active: false }))]);
     return { session, sessions: [session, ...sessions] };
   }
 
   if (now - active.updatedAt >= SESSION_MS && active.messages.length) {
-    const next = { id: `ai-${now}`, title: "Yangi suhbat", messages: [], active: true, createdAt: now, updatedAt: now };
+    const next = { id: newSessionId(), title: "Yangi suhbat", messages: [], active: true, createdAt: now, updatedAt: now };
     const archived = sessions.map((item) => item.id === active.id ? { ...item, active: false, updatedAt: now } : item);
     saveAiHistory(scope, [next, ...archived]);
     return { session: next, sessions: [next, ...archived] };
@@ -80,7 +81,7 @@ export function startNewAiSession(scope = "general", existingMessages = []) {
   const archived = active?.messages?.length
     ? sessions.map((item) => item.id === active.id ? { ...item, active: false, updatedAt: now, messages: existingMessages?.length ? existingMessages : item.messages } : item)
     : sessions.map((item) => ({ ...item, active: false }));
-  const next = { id: `ai-${now}`, title: "Yangi suhbat", messages: [], active: true, createdAt: now, updatedAt: now };
+  const next = { id: newSessionId(), title: "Yangi suhbat", messages: [], active: true, createdAt: now, updatedAt: now };
   saveAiHistory(scope, [next, ...archived]);
   return next;
 }

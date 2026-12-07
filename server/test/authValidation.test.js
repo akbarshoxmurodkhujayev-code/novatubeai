@@ -20,5 +20,6 @@ test("accepts strong passwords and rejects weak or oversized ones", () => {
   assert.match(validatePassword("12345678"), /juda sodda/);
   assert.match(validatePassword("boringword1"), /harf, raqam/);
   assert.match(validatePassword("password123"), /juda sodda/);
-  assert.match(validatePassword("x".repeat(129)), /8-128/);
+  assert.match(validatePassword("x".repeat(129)), /72 bayt/);
+  assert.match(validatePassword("New!93" + "ñ".repeat(34)), /72 bayt/);
 });

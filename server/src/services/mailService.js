@@ -17,6 +17,10 @@ const createTransport = () => {
     host: SMTP_HOST,
     port: Number(process.env.SMTP_PORT || 587),
     secure: String(process.env.SMTP_SECURE || "").toLowerCase() === "true",
+    requireTLS: process.env.NODE_ENV === "production",
+    connectionTimeout: 8_000,
+    greetingTimeout: 8_000,
+    socketTimeout: 12_000,
     auth: { user: SMTP_USER, pass: SMTP_PASS }
   });
 };
@@ -28,9 +32,11 @@ const getSender = () => {
 };
 
 const getClientUrl = () => {
-  const rawUrl = String(process.env.CLIENT_URL || "").split(",")[0].trim();
-  if (!/^https?:\/\//i.test(rawUrl)) throw new Error("CLIENT_URL noto'g'ri sozlangan");
-  return rawUrl.replace(/\/+$/, "");
+  const url = new URL(String(process.env.CLIENT_URL || "").split(",")[0].trim());
+  if (!["http:", "https:"].includes(url.protocol) || url.username || url.password) {
+    throw new Error("CLIENT_URL noto'g'ri sozlangan");
+  }
+  return url.origin;
 };
 
 const sendActionLink = async ({ email, name, token, action, subject, heading, description }) => {

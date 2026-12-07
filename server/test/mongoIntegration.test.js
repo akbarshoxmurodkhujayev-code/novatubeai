@@ -1,0 +1,112 @@
+const assert = require("node:assert/strict");
+const { once } = require("node:events");
+const { randomUUID, randomBytes, createHash } = require("node:crypto");
+const { test } = require("node:test");
+const mongoose = require("mongoose");
+const bcrypt = require("bcryptjs");
+
+const enabled = process.env.NOVATUBE_TEST_LOCAL_DB === "1";
+const oldPassword = "Local-Test-87!";
+const newPassword = "Updated-Test-68!";
+const createToken = () => {
+  const token = randomBytes(32).toString("hex");
+  return { token, hash: createHash("sha256").update(token).digest("hex") };
+};
+
+test("real local MongoDB authentication and AI conversation ownership", { skip: !enabled }, async (t) => {
+  const dbName = `novatube_test_${randomUUID().replaceAll("-", "")}`;
+  process.env.JWT_SECRET = randomBytes(48).toString("hex");
+  process.env.NODE_ENV = "test";
+  process.env.TRUST_PROXY_HOPS = "0";
+  await mongoose.connect("mongodb://127.0.0.1:27017", { dbName, serverSelectionTimeoutMS: 3000 });
+  t.after(async () => {
+    try {
+      if (mongoose.connection.name === dbName && /^novatube_test_[a-f0-9]{32}$/.test(dbName)) {
+        await mongoose.connection.dropDatabase();
+      }
+    } finally {
+      await mongoose.disconnect();
+    }
+  });
+
+  const User = require("../src/models/User");
+  const AIConversation = require("../src/models/AIConversation");
+  const app = require("../src/app");
+  await Promise.all([User.init(), AIConversation.init()]);
+  const server = app.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  t.after(() => { server.closeAllConnections(); return new Promise((resolve) => server.close(resolve)); });
+
+  const api = `http://127.0.0.1:${server.address().port}/api`;
+  const send = (route, method = "GET", body, cookie) => fetch(api + route, {
+    method,
+    headers: {
+      ...(body === undefined ? {} : { "Content-Type": "application/json" }),
+      ...(cookie ? { Cookie: cookie } : {})
+    },
+    body: body === undefined ? undefined : JSON.stringify(body)
+  });
+  const login = async (email, password = oldPassword) => {
+    const response = await send("/auth/login", "POST", { email, password });
+    assert.equal(response.status, 200);
+    return response.headers.get("set-cookie").split(";")[0];
+  };
+
+  const firstEmail = "first@example.test";
+  const secondEmail = "second@example.test";
+  const adminEmail = "admin@example.test";
+  const verification = createToken();
+  const expires = new Date(Date.now() + 60_000);
+  const password = await bcrypt.hash(oldPassword, 4);
+  const firstUser = await User.create({
+    name: "First User", email: firstEmail, password, isEmailVerified: false,
+    emailVerificationToken: verification.hash, emailVerificationExpires: expires
+  });
+  await User.create({ name: "Second User", email: secondEmail, password, isEmailVerified: true });
+  await User.create({ name: "Test Operator", email: adminEmail, password, role: "admin", isEmailVerified: true });
+  assert.equal((await send("/health/ready")).status, 200);
+
+  const verifyBody = { token: verification.token };
+  const verified = await send("/auth/verify-email", "POST", verifyBody);
+  assert.equal(verified.status, 200);
+  assert.equal((await send("/auth/verify-email", "POST", verifyBody)).status, 400);
+  let firstCookie = await login(firstEmail);
+  const secondCookie = await login(secondEmail);
+  const adminCookie = await login(adminEmail);
+  assert.equal((await send("/admin/stats", "GET", undefined, firstCookie)).status, 403);
+  assert.equal((await send("/admin/stats", "GET", undefined, adminCookie)).status, 200);
+
+  const reset = createToken();
+  await User.updateOne({ _id: firstUser._id }, { $set: { passwordResetToken: reset.hash, passwordResetExpires: expires } });
+  const resetBody = { token: reset.token, password: newPassword, passwordConfirm: newPassword };
+  assert.equal((await send("/auth/reset-password", "POST", resetBody)).status, 200);
+  assert.equal((await send("/auth/reset-password", "POST", resetBody)).status, 400);
+  assert.equal((await send("/ai/conversations", "GET", undefined, firstCookie)).status, 401);
+  firstCookie = await login(firstEmail, newPassword);
+
+  const route = "/ai/conversations/local-test-session";
+  const conversation = { title: "First chat", messages: [{ role: "user", content: "Hello" }], updatedAt: Date.now() };
+  assert.equal((await send(route, "PUT", conversation, firstCookie)).status, 200);
+  assert.equal((await send(route, "GET", undefined, secondCookie)).status, 404);
+  assert.equal((await send(route, "DELETE", undefined, secondCookie)).status, 404);
+  assert.equal((await send(route, "PUT", { ...conversation, title: "Second chat" }, secondCookie)).status, 200);
+  const stale = await send(route, "PUT", { ...conversation, title: "Stale", updatedAt: conversation.updatedAt - 1000 }, firstCookie);
+  assert.equal(stale.status, 200);
+  assert.equal((await stale.json()).conversation.title, "First chat");
+  const firstPage = await send("/ai/conversations?view=all", "GET", undefined, firstCookie);
+  assert.deepEqual((await firstPage.json()).conversations.map(({ title }) => title), ["First chat"]);
+  assert.equal((await (await send(route, "GET", undefined, secondCookie)).json()).conversation.title, "Second chat");
+
+  const sharedTimestamp = new Date(conversation.updatedAt - 5_000);
+  await AIConversation.insertMany(Array.from({ length: 22 }, (_, index) => ({
+    user: firstUser._id, externalId: `page-${index}`, clientUpdatedAt: sharedTimestamp
+  })));
+  const pageOne = await (await send("/ai/conversations?view=all", "GET", undefined, firstCookie)).json();
+  assert.equal(pageOne.conversations.length, 20);
+  assert.ok(pageOne.nextCursor);
+  const pageTwo = await (await send(`/ai/conversations?view=all&cursor=${encodeURIComponent(pageOne.nextCursor)}`, "GET", undefined, firstCookie)).json();
+  assert.equal(pageTwo.conversations.length, 3);
+  assert.equal(pageTwo.nextCursor, null);
+  const ids = [...pageOne.conversations, ...pageTwo.conversations].map(({ id }) => id);
+  assert.equal(new Set(ids).size, 23);
+});

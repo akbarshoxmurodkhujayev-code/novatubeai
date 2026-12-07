@@ -3,22 +3,14 @@ const User = require("../models/User");
 const bcrypt = require("bcryptjs");
 const jwt = require("jsonwebtoken");
 const crypto = require("crypto");
-const fs = require("fs/promises");
-const path = require("path");
+const { production, httpOrigin, setSession, clearSession } = require("../config/http");
+const { AVATAR_PATH, avatarImage, writeAvatar, removeOwnedAvatar } = require("../services/avatarStorage");
 const { OAuth2Client } = require("google-auth-library");
 const { sendVerificationLink, sendPasswordResetLink } = require("../services/mailService");
 const { normalizeUsername, isValidEmail, validatePassword } = require("../utils/authValidation");
 
-const emailErrorMessage = (error) => {
-  const providerMessage = String(error.response || error.message || "");
-  if (Number(error.responseCode) === 525 || /unauthorized ip address/i.test(providerMessage)) {
-    return "Brevo ushbu server IP manzilidan email yuborishga ruxsat bermadi. Brevo sozlamalarida server IP manzilini ruxsat etilganlar ro'yxatiga qo'shing.";
-  }
-  if (Number(error.responseCode) === 535 || /authentication failed|invalid login/i.test(providerMessage)) {
-    return "Brevo SMTP login yoki kaliti noto'g'ri. Brevo'dan yangi SMTP key oling (web API key emas), SMTP login bilan server/.env ni yangilang va backendni qayta ishga tushiring.";
-  }
-  return "Email yuborilmadi. SMTP va tasdiqlangan yuboruvchi email sozlamalarini tekshiring.";
-};
+const emailErrorMessage = () => "Email yuborilmadi. Keyinroq qayta urinib ko‘ring.";
+const googleClient = new OAuth2Client();
 
 const generateToken = (user) => {
   if (!process.env.JWT_SECRET) {
@@ -28,17 +20,11 @@ const generateToken = (user) => {
   return jwt.sign(
     { id: user._id, authVersion: user.authVersion || 0 },
     process.env.JWT_SECRET,
-    { expiresIn: "7d" }
+    { algorithm: "HS256", expiresIn: "7d" }
   );
 };
 
-const cookieOptions = {
-  httpOnly: true,
-  secure: process.env.NODE_ENV === "production",
-  sameSite: "lax",
-  path: "/",
-  maxAge: 7 * 24 * 60 * 60 * 1000
-};
+
 
 const publicUser = (user) => ({
   id: user._id,
@@ -120,7 +106,7 @@ exports.register = async (req, res) => {
     }
     if (existingUser?.verificationResendAvailableAt && existingUser.verificationResendAvailableAt > new Date()) {
       const retryAfterSeconds = Math.ceil((existingUser.verificationResendAvailableAt - new Date()) / 1000);
-      return res.status(429).json({
+      return res.set("Retry-After", String(retryAfterSeconds)).status(429).json({
         success: false,
         message: `Tasdiqlash havolasini ${retryAfterSeconds} soniyadan keyin qayta yuboring`,
         retryAfterSeconds
@@ -135,37 +121,30 @@ exports.register = async (req, res) => {
 
     const hashedPassword = await bcrypt.hash(password, 12);
     const { token, hash } = createActionToken();
-    let user = existingUser;
-    if (existingUser) {
-      user.name = name;
-      user.username = username;
-      user.password = hashedPassword;
-      user.emailVerificationToken = hash;
-      user.emailVerificationExpires = new Date(Date.now() + 30 * 60 * 1000);
-      user.verificationResendAvailableAt = new Date(Date.now() + 60_000);
-    } else {
-      user = new User({
-        name,
-        username,
-        email,
-        password: hashedPassword,
-        emailVerificationToken: hash,
-        emailVerificationExpires: new Date(Date.now() + 30 * 60 * 1000),
-        verificationResendAvailableAt: new Date(Date.now() + 60_000),
-        isEmailVerified: false
-      });
+    const now = new Date();
+    const registration = {
+      name, username, password: hashedPassword, emailVerificationToken: hash,
+      emailVerificationExpires: new Date(now.getTime() + 30 * 60 * 1000),
+      verificationResendAvailableAt: new Date(now.getTime() + 60_000)
+    };
+    const user = existingUser
+      ? await User.findOneAndUpdate({
+        _id: existingUser._id, isEmailVerified: false,
+        $or: [{ verificationResendAvailableAt: null }, { verificationResendAvailableAt: { $lte: now } }]
+      }, { $set: registration }, { returnDocument: "after", runValidators: true })
+      : await User.create({ ...registration, email, isEmailVerified: false });
+    if (!user) {
+      return res.status(409).json({ success: false, message: "Hisob holati o‘zgardi. So‘rovni qayta yuboring." });
     }
-    await user.save();
 
     try {
       await sendVerificationLink({ email, name, token });
     } catch (error) {
-      console.error("Tasdiqlash havolasi yuborilmadi:", error.message);
-      user.emailVerificationToken = undefined;
-      user.emailVerificationExpires = undefined;
-      user.verificationResendAvailableAt = undefined;
-      await user.save();
-      return res.status(503).json({ success: false, message: emailErrorMessage(error) });
+      console.error(JSON.stringify({ event: "auth_error", action: "Tasdiqlash havolasi yuborilmadi", requestId: req.id, code: Number(error.responseCode || error.code) || undefined }));
+      await User.updateOne({ _id: user._id, emailVerificationToken: hash }, {
+        $unset: { emailVerificationToken: "", emailVerificationExpires: "", verificationResendAvailableAt: "" }
+      });
+      return res.status(503).json({ success: false, message: emailErrorMessage() });
     }
 
     return res.status(201).json({
@@ -176,7 +155,7 @@ exports.register = async (req, res) => {
     });
 
   } catch (error) {
-    console.error("Register xatosi:", error);
+    console.error(JSON.stringify({ event: "auth_error", action: "Register xatosi", requestId: req.id, code: Number(error.responseCode || error.code) || undefined }));
 
     if (error.code === 11000) {
       return res.status(409).json({
@@ -188,7 +167,7 @@ exports.register = async (req, res) => {
     if (error.name === "ValidationError") {
       return res.status(400).json({
         success: false,
-        message: error.message
+        message: "Kiritilgan ma’lumotlar noto‘g‘ri."
       });
     }
 
@@ -251,7 +230,7 @@ exports.login = async (req, res) => {
 
     const token = generateToken(user);
 
-    res.cookie("novatube_token", token, cookieOptions);
+    setSession(res, token);
 
     return res.status(200).json({
       success: true,
@@ -260,7 +239,7 @@ exports.login = async (req, res) => {
     });
 
   } catch (error) {
-    console.error("Login xatosi:", error);
+    console.error(JSON.stringify({ event: "auth_error", action: "Login xatosi", requestId: req.id, code: Number(error.responseCode || error.code) || undefined }));
 
     return res.status(500).json({
       success: false,
@@ -277,40 +256,44 @@ exports.updateProfile = async (req, res) => {
     return res.status(400).json({ success: false, message: "Ism 2-50 belgi orasida bo'lsin" });
   }
 
+  const origin = httpOrigin(process.env.PUBLIC_API_ORIGIN)
+    || (process.env.RENDER_EXTERNAL_URL ? httpOrigin(process.env.RENDER_EXTERNAL_URL) : null)
+    || (!production && httpOrigin(`${req.protocol}://${req.get("host")}`));
+  const previousAvatar = req.user.avatar || "";
+  const userId = String(req.user._id);
+  let uploaded = false;
   if (avatar.startsWith("data:")) {
-    const match = avatar.match(/^data:image\/jpeg;base64,([A-Za-z0-9+/]+={0,2})$/);
-    if (!match) {
-      return res.status(400).json({ success: false, message: "Profil rasmi JPEG formatida bo'lishi kerak" });
+    const image = avatarImage(avatar);
+    if (!image) {
+      return res.status(400).json({ success: false, message: "512 × 512 va 350 KB gacha bo‘lgan JPEG rasm tanlang." });
     }
-    const image = Buffer.from(match[1], "base64");
-    const isJpeg = image.length >= 3 && image[0] === 0xff && image[1] === 0xd8 && image[2] === 0xff;
-    if (!isJpeg || image.length > 350 * 1024) {
-      return res.status(400).json({ success: false, message: "Rasm noto'g'ri yoki siqilgan hajmi 350 KB dan katta" });
-    }
-
-    const directory = path.join(__dirname, "../uploads/profiles");
-    const filename = `${req.user._id}-${crypto.randomBytes(8).toString("hex")}.jpg`;
-    await fs.mkdir(directory, { recursive: true });
-    await fs.writeFile(path.join(directory, filename), image, { flag: "wx" });
-    avatar = `${req.protocol}://${req.get("host")}/uploads/profiles/${filename}`;
-  } else if (avatar && !/^https?:\/\//i.test(avatar)) {
-    return res.status(400).json({ success: false, message: "Rasm havolasi https:// yoki http:// bilan boshlansin" });
+    if (!origin) return res.status(503).json({ success: false, message: "Rasm yuklash xizmati sozlanmagan." });
+    const filename = await writeAvatar(userId, image);
+    avatar = `${origin}${AVATAR_PATH}${filename}`;
+    uploaded = true;
+  } else if (avatar && (!httpOrigin(avatar) || avatar.length > 2048)) {
+    return res.status(400).json({ success: false, message: "Rasm havolasi noto‘g‘ri." });
+  } else if (avatar && avatar !== previousAvatar && origin && new URL(avatar).origin === origin
+      && new URL(avatar).pathname.startsWith(AVATAR_PATH)) {
+    return res.status(400).json({ success: false, message: "Mahalliy profil rasmi uchun fayl tanlang." });
   }
 
-  const previousAvatar = req.user.avatar;
-  req.user.name = name;
-  req.user.avatar = avatar;
-  await req.user.save();
-
-  const previousUpload = previousAvatar?.match(/^https?:\/\/[^/]+\/uploads\/profiles\/([a-f\d]{24}-[a-f\d]{16}\.jpg)$/i);
-  if (previousUpload && previousAvatar !== avatar) {
-    const previousPath = path.join(__dirname, "../uploads/profiles", previousUpload[1]);
-    await fs.rm(previousPath, { force: true }).catch((error) => {
-      console.error("Eski profil rasmini o'chirib bo'lmadi:", error.message);
-    });
+  let updated;
+  try {
+    updated = await User.findOneAndUpdate(
+      { _id: req.user._id, isActive: true, avatar: previousAvatar || { $in: ["", null] } },
+      { $set: { name, avatar } }, { returnDocument: "after", runValidators: true }
+    );
+  } catch (error) {
+    if (uploaded && error.name === "ValidationError") await removeOwnedAvatar(avatar, userId, origin);
+    throw error;
   }
-
-  return res.json({ success: true, user: publicUser(req.user) });
+  if (!updated) {
+    if (uploaded) await removeOwnedAvatar(avatar, userId, origin);
+    return res.status(409).json({ success: false, message: "Profil o‘zgargan. Sahifani yangilab qayta urinib ko‘ring." });
+  }
+  if (origin && previousAvatar !== avatar) await removeOwnedAvatar(previousAvatar, userId, origin);
+  return res.json({ success: true, user: publicUser(updated) });
 };
 
 exports.resendVerification = async (req, res) => {
@@ -326,7 +309,7 @@ exports.resendVerification = async (req, res) => {
 
     if (user.verificationResendAvailableAt && user.verificationResendAvailableAt > new Date()) {
       const retryAfterSeconds = Math.ceil((user.verificationResendAvailableAt - new Date()) / 1000);
-      return res.status(429).json({
+      return res.set("Retry-After", String(retryAfterSeconds)).status(429).json({
         success: false,
         message: `Havolani ${retryAfterSeconds} soniyadan keyin qayta yuborish mumkin`,
         retryAfterSeconds
@@ -334,21 +317,30 @@ exports.resendVerification = async (req, res) => {
     }
 
     const { token, hash } = createActionToken();
-    user.emailVerificationToken = hash;
-    user.emailVerificationExpires = new Date(Date.now() + 30 * 60 * 1000);
-    user.verificationResendAvailableAt = new Date(Date.now() + 60_000);
-    await user.save();
+    const now = new Date();
+    const result = await User.updateOne({
+      _id: user._id, isEmailVerified: false,
+      $or: [{ verificationResendAvailableAt: null }, { verificationResendAvailableAt: { $lte: now } }]
+    }, { $set: {
+      emailVerificationToken: hash,
+      emailVerificationExpires: new Date(now.getTime() + 30 * 60 * 1000),
+      verificationResendAvailableAt: new Date(now.getTime() + 60_000)
+    } });
+    if (!result.matchedCount) {
+      return res.set("Retry-After", "60").status(429).json({
+        success: false, message: "Qayta tasdiqlashdan oldin biroz kuting.", retryAfterSeconds: 60
+      });
+    }
     try {
       await sendVerificationLink({ email, name: user.name, token });
     } catch (error) {
-      console.error("Tasdiqlash havolasi qayta yuborilmadi:", error.message);
-      user.emailVerificationToken = undefined;
-      user.emailVerificationExpires = undefined;
-      user.verificationResendAvailableAt = undefined;
-      await user.save();
+      console.error(JSON.stringify({ event: "auth_error", action: "Tasdiqlash havolasi qayta yuborilmadi", requestId: req.id, code: Number(error.responseCode || error.code) || undefined }));
+      await User.updateOne({ _id: user._id, emailVerificationToken: hash }, {
+        $unset: { emailVerificationToken: "", emailVerificationExpires: "", verificationResendAvailableAt: "" }
+      });
       return res.status(503).json({
         success: false,
-        message: emailErrorMessage(error)
+        message: emailErrorMessage()
       });
     }
 
@@ -358,10 +350,10 @@ exports.resendVerification = async (req, res) => {
       retryAfterSeconds: 60
     });
   } catch (error) {
-    console.error("Tasdiqlash havolasini yuborish xatosi:", error.message);
+    console.error(JSON.stringify({ event: "auth_error", action: "Tasdiqlash havolasini yuborish xatosi", requestId: req.id, code: Number(error.responseCode || error.code) || undefined }));
     return res.status(503).json({
       success: false,
-      message: emailErrorMessage(error)
+      message: emailErrorMessage()
     });
   }
 };
@@ -384,21 +376,21 @@ exports.verifyEmail = async (req, res) => {
         emailVerificationExpires: "",
         verificationResendAvailableAt: ""
       }
-    }, { new: true }).select("+authVersion");
+    }, { returnDocument: "after" }).select("+authVersion");
     if (!user) {
       return res.status(400).json({ success: false, message: "Tasdiqlash havolasi noto'g'ri, muddati tugagan yoki ishlatilgan" });
     }
     if (!user.isActive) return res.status(403).json({ success: false, message: "Hisobingiz vaqtincha bloklangan" });
 
     const sessionToken = generateToken(user);
-    res.cookie("novatube_token", sessionToken, cookieOptions);
+    setSession(res, sessionToken);
     return res.status(200).json({
       success: true,
       message: "Email tasdiqlandi",
       user: publicUser(user)
     });
   } catch (error) {
-    console.error("Email tasdiqlash xatosi:", error);
+    console.error(JSON.stringify({ event: "auth_error", action: "Email tasdiqlash xatosi", requestId: req.id, code: Number(error.responseCode || error.code) || undefined }));
     return res.status(500).json({ success: false, message: "Serverda xatolik yuz berdi" });
   }
 };
@@ -413,11 +405,10 @@ exports.googleLogin = async (req, res) => {
 
   let payload;
   try {
-    const client = new OAuth2Client(clientId);
-    const ticket = await client.verifyIdToken({ idToken: credential, audience: clientId });
+    const ticket = await googleClient.verifyIdToken({ idToken: credential, audience: clientId });
     payload = ticket.getPayload();
-  } catch (error) {
-    console.warn("Google ID token tekshiruvi muvaffaqiyatsiz:", error.message);
+  } catch {
+    console.warn("Google ID token tekshiruvi muvaffaqiyatsiz.");
     return res.status(401).json({ success: false, message: "Google orqali kirib bo'lmadi. Qayta urinib ko'ring." });
   }
   if (!payload?.sub || !payload.email || payload.email_verified !== true) {
@@ -426,8 +417,18 @@ exports.googleLogin = async (req, res) => {
 
   try {
     const email = payload.email.trim().toLowerCase();
-    let user = await User.findOne({ googleId: payload.sub }).select("+googleId +authVersion");
-    if (!user) user = await User.findOne({ email }).select("+googleId +authVersion");
+    let user = await User.findOne({ googleId: payload.sub }).select("+googleId +authVersion +password");
+    if (!user) {
+      user = await User.findOne({ email }).select("+googleId +authVersion +password");
+      const isGoogleHosted = email.endsWith("@gmail.com") || Boolean(payload.hd);
+      if (user && (!isGoogleHosted || user.role === "admin")) {
+        return res.status(409).json({ success: false, message: "Bu hisobga email va parol orqali kiring." });
+      }
+      if (user && !user.isEmailVerified) {
+        user.password = undefined;
+        user.authVersion = (user.authVersion || 0) + 1;
+      }
+    }
     if (user) {
       if (user.googleId && user.googleId !== payload.sub) {
         return res.status(409).json({ success: false, message: "Bu email boshqa Google hisobiga ulangan" });
@@ -453,10 +454,10 @@ exports.googleLogin = async (req, res) => {
     user.lastLogin = new Date();
     await user.save();
 
-    res.cookie("novatube_token", generateToken(user), cookieOptions);
+    setSession(res, generateToken(user));
     return res.json({ success: true, message: "Google orqali muvaffaqiyatli kirdingiz", user: publicUser(user) });
   } catch (error) {
-    console.error("Google hisobini yaratish yoki topish xatosi:", error.message);
+    console.error(JSON.stringify({ event: "auth_error", action: "Google hisobini yaratish yoki topish xatosi", requestId: req.id, code: Number(error.responseCode || error.code) || undefined }));
     return res.status(500).json({ success: false, message: "Google orqali kirishda server xatosi yuz berdi" });
   }
 };
@@ -477,15 +478,15 @@ exports.forgotPassword = async (req, res) => {
     try {
       await sendPasswordResetLink({ email, name: user.name, token });
     } catch (error) {
-      user.passwordResetToken = undefined;
-      user.passwordResetExpires = undefined;
-      await user.save();
-      console.error("Parol tiklash havolasi yuborilmadi:", error.message);
-      return res.status(503).json({ success: false, message: emailErrorMessage(error) });
+      await User.updateOne({ _id: user._id, passwordResetToken: hash }, {
+        $unset: { passwordResetToken: "", passwordResetExpires: "" }
+      });
+      console.error(JSON.stringify({ event: "auth_error", action: "Parol tiklash havolasi yuborilmadi", requestId: req.id, code: Number(error.responseCode || error.code) || undefined }));
+      return res.status(503).json({ success: false, message: emailErrorMessage() });
     }
     return res.json({ success: true, message: genericMessage });
   } catch (error) {
-    console.error("Parol tiklash so'rovi xatosi:", error.message);
+    console.error(JSON.stringify({ event: "auth_error", action: "Parol tiklash so'rovi xatosi", requestId: req.id, code: Number(error.responseCode || error.code) || undefined }));
     return res.status(500).json({ success: false, message: "So'rovni bajarib bo'lmadi. Keyinroq urinib ko'ring." });
   }
 };
@@ -509,24 +510,19 @@ exports.resetPassword = async (req, res) => {
       $set: { password: await bcrypt.hash(password, 12) },
       $unset: { passwordResetToken: "", passwordResetExpires: "" },
       $inc: { authVersion: 1 }
-    }, { new: true }).select("+authVersion");
+    }, { returnDocument: "after" }).select("+authVersion");
     if (!user) return res.status(400).json({ success: false, message: "Tiklash havolasi noto'g'ri, muddati tugagan yoki ishlatilgan" });
 
     return res.json({ success: true, message: "Parol yangilandi. Endi yangi parol bilan kiring." });
   } catch (error) {
-    console.error("Parol yangilash xatosi:", error.message);
+    console.error(JSON.stringify({ event: "auth_error", action: "Parol yangilash xatosi", requestId: req.id, code: Number(error.responseCode || error.code) || undefined }));
     return res.status(500).json({ success: false, message: "Parolni yangilab bo'lmadi. Keyinroq urinib ko'ring." });
   }
 };
 
 // LOGOUT
 exports.logout = (req, res) => {
-  res.clearCookie("novatube_token", {
-    httpOnly: true,
-    secure: process.env.NODE_ENV === "production",
-    sameSite: "lax",
-    path: "/"
-  });
+  clearSession(res);
 
   return res.status(200).json({
     success: true,

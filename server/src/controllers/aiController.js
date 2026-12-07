@@ -1,4 +1,5 @@
 const { getVideo, getTranscript } = require("../services/youtube");
+const readOpenRouterStream = require("../services/openRouterStream");
 const { validateAiImages } = require("../utils/aiImageValidation");
 
 const BASE_PROMPT = `Sen NewTube AI'san, NewTube video platformasining aqlli yordamchisi.
@@ -33,7 +34,7 @@ async function post(url, headers, body, signal) {
   return { r: response, data, text: data?.error?.message || data?.error || "" };
 }
 
-async function askOpenRouter(system, messages, images, signal, modelOverride, maxTokens = 300) {
+async function askOpenRouter(system, messages, images, signal, modelOverride, maxTokens = 300, onDelta) {
   const primaryModel = modelOverride || process.env.OPENROUTER_MODEL || "recursive/flint-v1.1:free";
   const models = modelOverride
     ? [primaryModel]
@@ -55,29 +56,38 @@ async function askOpenRouter(system, messages, images, signal, modelOverride, ma
   });
 
   let lastStatus = 502;
-  let lastText = "";
   for (const model of models) {
-    const { r, data, text } = await post(
-      "https://openrouter.ai/api/v1/chat/completions",
-      {
+    signal.throwIfAborted();
+    const response = await fetch("https://openrouter.ai/api/v1/chat/completions", {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
         authorization: `Bearer ${process.env.OPENROUTER_API_KEY}`,
         "x-title": "NewTube AI"
       },
-      { model, max_tokens: maxTokens, temperature: 0.7, messages: [{ role: "system", content: system }, ...routedMessages] },
+      body: JSON.stringify({
+        model, max_tokens: maxTokens, temperature: 0.7,
+        messages: [{ role: "system", content: system }, ...routedMessages],
+        ...(onDelta ? { stream: true } : {})
+      }),
       signal
-    );
-    lastStatus = r.status;
-    lastText = text;
-    if (r.ok) {
+    });
+    lastStatus = response.status;
+    if (response.ok) {
+      if (onDelta) return (await readOpenRouterStream(response.body, onDelta)).trim();
+      const data = await response.json();
       const reply = data?.choices?.[0]?.message?.content;
-      if (typeof reply === "string" && reply.trim()) return reply.trim();
+      if (typeof reply === "string" && reply.trim()) return reply.trim().slice(0, 12_000);
+      break;
     }
+    await response.body?.cancel();
+    if (![404, 429, 502, 503, 529].includes(lastStatus)) break;
   }
 
-  console.error("OpenRouter xatosi:", lastStatus, lastText);
+  console.warn(JSON.stringify({ event: "ai_provider_error", provider: "openrouter", status: lastStatus }));
   if (lastStatus === 401) throw new AIError(503, "OPENROUTER_API_KEY noto'g'ri.");
   if (lastStatus === 402) throw new AIError(503, "AI servisining kredit limiti tugagan.");
-  if (lastStatus === 404 || lastStatus === 400) throw new AIError(502, `Model topilmadi yoki so'rov noto'g'ri (${primaryModel}).`);
+  if (lastStatus === 404 || lastStatus === 400) throw new AIError(502, "AI modeli so‘rovni qabul qilmadi.");
   if (lastStatus === 429) throw new AIError(503, "AI hozir band. Birozdan keyin urinib ko'ring.");
   throw new AIError(502, "AI javob bera olmadi. Boshqa savol bilan qayta urinib ko'ring.");
 }
@@ -104,7 +114,7 @@ async function askAnthropic(system, messages, images, signal, maxTokens = 1000) 
     signal
   );
   if (!r.ok) {
-    console.error("Anthropic xatosi:", r.status, text);
+    console.warn(JSON.stringify({ event: "ai_provider_error", provider: "anthropic", status: r.status }));
     if (r.status === 401) throw new AIError(503, "ANTHROPIC_API_KEY noto'g'ri.");
     if (/credit/i.test(String(text))) throw new AIError(503, "Anthropic hisobida mablag' yetarli emas.");
     if (r.status === 429 || r.status === 529) throw new AIError(503, "AI hozir band. Birozdan keyin urinib ko'ring.");
@@ -113,26 +123,27 @@ async function askAnthropic(system, messages, images, signal, maxTokens = 1000) 
   return (data.content || []).filter((block) => block.type === "text").map((block) => block.text).join("\n").trim();
 }
 
-exports.generateCompletion = async ({ system = BASE_PROMPT, messages, images = [], timeoutMs = 35000, maxTokens = 1200 }) => {
+exports.generateCompletion = async ({ system = BASE_PROMPT, messages, images = [], timeoutMs = 35000, maxTokens = 1200, signal, onDelta }) => {
   const which = provider();
   if (!which) throw new AIError(503, "AI kaliti sozlanmagan.");
-  const ctrl = new AbortController();
-  const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+  const timeout = AbortSignal.timeout(timeoutMs);
+  const requestSignal = signal ? AbortSignal.any([signal, timeout]) : timeout;
   try {
     if (images.length && which === "openrouter" && !process.env.OPENROUTER_VISION_MODEL) {
       throw new AIError(503, "Rasm tahlili uchun OPENROUTER_VISION_MODEL sozlanmagan.");
     }
     if (which === "openrouter") {
-      return await askOpenRouter(system, messages, images, ctrl.signal, images.length ? process.env.OPENROUTER_VISION_MODEL : undefined, maxTokens);
+      return await askOpenRouter(system, messages, images, requestSignal, images.length ? process.env.OPENROUTER_VISION_MODEL : undefined, maxTokens, onDelta);
     }
-    return await askAnthropic(system, messages, images, ctrl.signal, maxTokens);
+    const reply = (await askAnthropic(system, messages, images, requestSignal, maxTokens)).slice(0, 12_000);
+    if (onDelta && reply) onDelta(reply);
+    return reply;
   } catch (error) {
     if (error instanceof AIError) throw error;
-    if (error.name === "AbortError") throw new AIError(504, "AI javobi uchun vaqt tugadi. Qayta urinib ko'ring.");
-    console.error("AI so'rovi xatosi:", error.message);
-    throw new AIError(502, "AI bilan aloqa o'rnatilmadi.");
-  } finally {
-    clearTimeout(timer);
+    if (signal?.aborted) throw error;
+    if (timeout.aborted) throw new AIError(504, "AI javobi uchun vaqt tugadi. Qayta urinib ko‘ring.");
+    console.warn(JSON.stringify({ event: "ai_request_failed", provider: which }));
+    throw new AIError(502, "AI bilan aloqa o‘rnatilmadi.");
   }
 };
 
@@ -160,7 +171,11 @@ exports.chat = async (req, res) => {
     return res.status(503).json({ success: false, message: "AI kaliti sozlanmagan." });
   }
 
-  const raw = Array.isArray(req.body.messages) ? req.body.messages : [];
+  const { messages: raw, images: imageInput, videoId = "" } = req.body || {};
+  if (!Array.isArray(raw) || raw.length > 50 || raw.some((message) =>
+    !message || !["user", "assistant"].includes(message.role)
+    || typeof message.content !== "string" || message.content.length > 12_000
+  )) return res.status(400).json({ success: false, message: "Xabarlar soni yoki hajmi chegaradan oshdi." });
   const messages = raw
     .filter((message) => message && ["user", "assistant"].includes(message.role) && typeof message.content === "string" && message.content.trim())
     .slice(-8)
@@ -173,14 +188,14 @@ exports.chat = async (req, res) => {
     return res.status(400).json({ success: false, message: "Savol yuborilmadi" });
   }
 
-  const { images, error: imageError } = validateAiImages(req.body.images);
+  const { images, error: imageError } = validateAiImages(imageInput);
   if (imageError) {
     return res.status(400).json({ success: false, message: imageError });
   }
 
   let system = `${BASE_PROMPT}\nBugungi sana: ${new Date().toISOString().slice(0, 10)}.`;
-  const videoId = String(req.body.videoId || "");
-  if (/^[\w-]{11}$/.test(videoId)) {
+  const signal = res.locals?.generationSignal;
+  if (typeof videoId === "string" && /^[\w-]{11}$/.test(videoId)) {
     try {
       const [video, transcript] = await Promise.all([getVideo(videoId), getTranscript(videoId)]);
       system += `\n\nFoydalanuvchi hozir shu videoni ko'ryapti:
@@ -192,29 +207,33 @@ Tavsif: ${(video.description || "").slice(0, 1800)}`;
     } catch { /* Video ma'lumoti bo'lmasa umumiy javob beramiz. */ }
   }
 
-  const ctrl = new AbortController();
-  const timer = setTimeout(() => ctrl.abort(), 35000);
-  try {
-    if (images.length && which === "openrouter" && !process.env.OPENROUTER_VISION_MODEL) {
-      throw new AIError(503, "Rasm tahlili uchun OPENROUTER_VISION_MODEL sozlanmagan.");
+  if (signal?.aborted) return;
+  const streaming = req.get?.("Accept") === "application/x-ndjson";
+  const event = (data) => {
+    if (signal?.aborted) return;
+    if (!res.headersSent) {
+      res.set("Content-Type", "application/x-ndjson; charset=utf-8");
+      res.set("Cache-Control", "no-store, no-transform");
     }
-    const reply = which === "openrouter"
-      ? await askOpenRouter(
-        system,
-        messages,
-        images,
-        ctrl.signal,
-        images.length ? process.env.OPENROUTER_VISION_MODEL : undefined,
-        images.length ? 650 : 300,
-      )
-      : await askAnthropic(system, messages, images, ctrl.signal, 300);
-    res.json({ success: true, reply: reply || "Javob bo'sh keldi, qayta so'rab ko'ring." });
+    res.write(JSON.stringify(data) + "\n");
+  };
+  try {
+    const reply = await exports.generateCompletion({
+      system, messages, images, signal, maxTokens: images.length ? 650 : 300,
+      onDelta: streaming ? (delta) => event({ delta }) : undefined
+    });
+    if (signal?.aborted) return;
+    if (!reply) throw new AIError(502, "AI javobi bo‘sh qaytdi. Qayta urinib ko‘ring.");
+    if (!streaming) return res.json({ success: true, reply });
+    event({ done: true });
+    return res.end();
   } catch (error) {
-    if (error instanceof AIError) return res.status(error.status).json({ success: false, message: error.message });
-    const timeout = error.name === "AbortError";
-    console.error("AI so'rovi xatosi:", error.message);
-    res.status(timeout ? 504 : 502).json({ success: false, message: timeout ? "AI javob uchun uzun vaqt o'yladi. Qayta urinib ko'ring." : "AI bilan aloqa o'rnatilmadi." });
-  } finally {
-    clearTimeout(timer);
+    if (signal?.aborted) return;
+    const message = error instanceof AIError ? error.message : "AI bilan aloqa o‘rnatilmadi.";
+    if (res.headersSent) {
+      event({ error: message });
+      return res.end();
+    }
+    return res.status(error.status || 502).json({ success: false, message });
   }
 };

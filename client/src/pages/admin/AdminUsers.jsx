@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useState } from "react";
+import { useState } from "react";
+import useAdminList from "../../hooks/useAdminList";
 import { useSelector } from "react-redux";
 import api from "../../api/api";
 
@@ -6,17 +7,9 @@ const msg = (e, d) => e.response?.data?.message || d;
 
 export default function AdminUsers() {
   const me = useSelector((s) => s.auth.user);
-  const [users, setUsers] = useState([]);
   const [q, setQ] = useState("");
-  const [err, setErr] = useState("");
-
-  const load = useCallback((query = "") => {
-    api.get("/admin/users", { params: { q: query } })
-      .then((r) => setUsers(r.data.users))
-      .catch((e) => setErr(msg(e, "Yuklab bo'lmadi")));
-  }, []);
-
-  useEffect(() => { load(); }, [load]);
+  const { items: users, setItems: setUsers, error: err, setError: setErr, loading, cursor, load } =
+    useAdminList("/admin/users", "users", q.trim());
 
   const patch = async (u, data) => {
     setErr("");
@@ -37,8 +30,8 @@ export default function AdminUsers() {
 
   return (
     <>
-      <form className="search wide" onSubmit={(e) => { e.preventDefault(); load(q); }}>
-        <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Ism yoki email bo'yicha qidiring" />
+      <form className="search wide" onSubmit={(e) => { e.preventDefault(); load(); }}>
+        <input maxLength={100} value={q} onChange={(e) => setQ(e.target.value)} aria-label="Ism yoki email bo‘yicha qidiring" placeholder="Ism yoki email bo'yicha qidiring" />
         <button>Qidirish</button>
       </form>
       {err && <p className="auth-error">{err}</p>}
@@ -68,8 +61,10 @@ export default function AdminUsers() {
             })}
           </tbody>
         </table>
-        {users.length === 0 && <p className="muted pad">Foydalanuvchi topilmadi.</p>}
+        {loading && <p className="muted pad" role="status">Yuklanmoqda…</p>}
+        {users.length === 0 && !loading && !err && <p className="muted pad">Foydalanuvchi topilmadi.</p>}
       </div>
+      {cursor && <button className="btn ghost" type="button" onClick={() => load(cursor)} disabled={loading}>Yana yuklash</button>}
     </>
   );
 }

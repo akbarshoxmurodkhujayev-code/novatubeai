@@ -20,7 +20,7 @@ function VerifyEmail() {
     if (!token) return;
     api.post("/auth/verify-email", { token })
       .then(async ({ data }) => {
-        await dispatch(getMe());
+        await dispatch(getMe({ refresh: true }));
         setMessage(data.message);
         setStatus("success");
       })

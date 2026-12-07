@@ -2,8 +2,9 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { useSelector } from "react-redux";
 import { useNavigate } from "react-router-dom";
 import { AnimatePresence, motion } from "framer-motion";
-import { AudioLines, Bookmark, Check, Copy, Paperclip, Mic, Plus, RefreshCw, Search, Send, Sparkles, ThumbsDown, ThumbsUp, X } from "lucide-react";
-import api, { AI_REQUEST_TIMEOUT } from "../../api/api";
+import { AudioLines, Bookmark, Check, Copy, Paperclip, Mic, Plus, RefreshCw, Search, Send, Sparkles, Square, ThumbsDown, ThumbsUp, X } from "lucide-react";
+import api from "../../api/api";
+import streamChat from "../../api/chatStream";
 import Markdown from "../common/Markdown";
 import VideoCard from "../video/VideoCard";
 import { aiDraftKey, getOrCreateAiSession, persistAiSession, startNewAiSession } from "../../utils/aiHistory";
@@ -67,6 +68,8 @@ export default function ChatBox({
   const user = useSelector((state) => state.auth.user);
   const ownerId = user?._id || user?.id;
   const [loading, setLoading] = useState(false);
+  const [partialReply, setPartialReply] = useState("");
+  const generation = useRef(null);
   const [error, setError] = useState("");
   const [images, setImages] = useState([]);
   const [recommendedVideos, setRecommendedVideos] = useState([]);
@@ -93,7 +96,10 @@ export default function ChatBox({
   const scope = sessionScope || (videoId ? `video:${videoId}` : "general");
   const [initialSession] = useState(() => {
     let session = restoredSession || (initialQuestion ? startNewAiSession(scope) : getOrCreateAiSession(scope).session);
-    if (ownerId && session.ownerId && session.ownerId !== ownerId) session = startNewAiSession(scope);
+    const legacyOwner = ownerId && window.localStorage.getItem("newtube-ai-history-legacy-owner");
+    if (ownerId && !legacyOwner) window.localStorage.setItem("newtube-ai-history-legacy-owner", ownerId);
+    const sessionOwner = session.ownerId || (session.messages?.length ? legacyOwner : null);
+    if (ownerId && sessionOwner && sessionOwner !== ownerId) session = startNewAiSession(scope);
     if (ownerId && !session.ownerId) {
       session = updateAiSession(scope, session.id, { ownerId }) || { ...session, ownerId };
     }
@@ -149,7 +155,7 @@ export default function ChatBox({
 
   useEffect(() => {
     if (log.current) log.current.scrollTop = log.current.scrollHeight;
-  }, [messages, loading]);
+  }, [messages, loading, partialReply]);
 
   useEffect(() => {
     const textarea = textareaRef.current;
@@ -184,7 +190,7 @@ export default function ChatBox({
   const send = async (content, history = messages, options = {}) => {
     const q = (content ?? text).trim();
     const sentImages = [...(options.imagesOverride || images)];
-    if ((!q && !sentImages.length) || loading) return;
+    if ((!q && !sentImages.length) || generation.current) return;
     const activeTool = options.replaceHistory ? null : selectedTool;
     const intent = options.replaceHistory || sentImages.length ? "" : normalizeIntent(q);
     if (!activeTool && isShortsRequest(intent)) {
@@ -203,9 +209,12 @@ export default function ChatBox({
       return;
     }
 
-    const live = getOrCreateAiSession(scope);
-    sessionRef.current = live.session;
-    const base = options.replaceHistory ? history : live.session.messages?.length ? live.session.messages : history;
+    const controller = new AbortController();
+    generation.current = controller;
+    const { signal } = controller;
+    let partial = "";
+    let frame = null;
+    const base = history;
     const next = [...base, {
       role: "user",
       content: q || "Bu rasm nima haqida?",
@@ -213,8 +222,8 @@ export default function ChatBox({
       ...(sentImages.length ? { images: sentImages } : {})
     }];
     setMessages(next);
-    persistMessages(next);
     setText("");
+    setPartialReply("");
     setError("");
     setLoading(true);
     setImages([]);
@@ -226,7 +235,9 @@ export default function ChatBox({
           toolId: activeTool.id,
           prompt: toolPrompt,
           images: sentImages,
+          signal,
         });
+        signal.throwIfAborted();
         const sourceList = (result.sources || [])
           .map((source) => `[${source.title}](${source.url})`)
           .join("\n");
@@ -254,7 +265,8 @@ export default function ChatBox({
         isTitleOnly: isTitleOnlyRequest(intent),
       })) {
         const endpoint = query ? "/yt/search" : "/yt/trending";
-        const { data } = await api.get(endpoint, { params: query ? { q: query } : {} });
+        const { data } = await api.get(endpoint, { params: query ? { q: query } : {}, signal });
+        signal.throwIfAborted();
         const videos = data.items || [];
         if (!videos.length) {
           throw new Error("Hozircha mos video topilmadi. Boshqa mavzu bilan urinib ko'ring.");
@@ -284,21 +296,46 @@ export default function ChatBox({
           });
         }
       }
-      const { data } = await api.post("/ai/chat", { messages: requestMessages, videoId, images: sentImages }, { timeout: AI_REQUEST_TIMEOUT });
-      const complete = [...next, { role: "assistant", content: data.reply, createdAt: Date.now() }];
+      const reply = await streamChat({ messages: requestMessages, videoId, images: sentImages }, {
+        signal,
+        onDelta(value) {
+          partial = value;
+          if (frame !== null) return;
+          frame = window.requestAnimationFrame(() => {
+            frame = null;
+            setPartialReply(partial);
+          });
+        }
+      });
+      signal.throwIfAborted();
+      const complete = [...next, { role: "assistant", content: reply, createdAt: Date.now() }];
       setMessages(complete);
       persistMessages(complete);
-      speakReply(data.reply);
+      speakReply(reply);
     } catch (e) {
-      setError(e.response?.data?.message || e.message || "AI bilan aloqa yo'q. Qayta urinib ko'ring.");
-      setMessages(history);
-      setText(q); // savol yo'qolmasin, qayta yuborish mumkin
-      setImages(sentImages);
+      if (generation.current !== controller) return;
+      if (partial.trim()) {
+        const stopped = [...next, { role: "assistant", content: partial.trim(), createdAt: Date.now() }];
+        setMessages(stopped);
+        persistMessages(stopped);
+      } else {
+        setMessages(history);
+        setText(q);
+        setImages(sentImages);
+      }
+      if (!signal.aborted) setError(e.response?.data?.message || e.message || "AI bilan aloqa yo‘q.");
     } finally {
-      setLoading(false);
+      if (frame !== null) window.cancelAnimationFrame(frame);
+      if (generation.current === controller) {
+        generation.current = null;
+        setPartialReply("");
+        setLoading(false);
+      }
     }
   };
   useEffect(() => () => {
+    generation.current?.abort();
+    generation.current = null;
     recognitionRef.current?.stop();
     window.speechSynthesis?.cancel();
   }, []);
@@ -591,7 +628,9 @@ export default function ChatBox({
             {recommendedVideos.map((video) => <VideoCard key={video.id} v={video} />)}
           </div>
         )}
-        {loading && <div className="msg bot typing"><i /><i /><i /></div>}
+        {loading && (partialReply
+          ? <div className="msg bot" style={{ whiteSpace: "pre-wrap" }}>{partialReply}</div>
+          : <div className="msg bot typing" role="status" aria-label="AI javob tayyorlamoqda"><i /><i /><i /></div>)}
       </div>
       {error && <p className="auth-error chat-error">{error}</p>}
       <div className="chat-composer">
@@ -721,7 +760,9 @@ export default function ChatBox({
           }} aria-label="Yangi suhbat boshlash" title="Yangi suhbat boshlash"><Plus size={17} /></button>}
           <button className={`chat-tool chat-mic ${listening ? "active" : ""}`} type="button" onClick={toggleListening} aria-label={listening ? "Ovozni yozishni to'xtatish" : "Ovoz bilan yozish"} title={listening ? "Tinglashni to'xtatish" : "Ovoz bilan yozish"}><Mic size={17} /></button>
           <button className={`chat-tool chat-voice ${voiceChat ? "active" : ""}`} type="button" onClick={toggleVoiceChat} aria-pressed={voiceChat} aria-label={voiceChat ? "Ovozli suhbatni o'chirish" : "Ovozli suhbatni yoqish"} title={voiceChat ? "Ovozli suhbat yoqilgan" : "Ovozli suhbat"}><AudioLines size={17} /></button>
-          <button className="send" onClick={() => send()} disabled={loading || (!text.trim() && !images.length)} aria-label="Yuborish"><Send size={17} /></button>
+          {loading
+            ? <button type="button" className="send" onClick={() => generation.current?.abort()} aria-label="Javobni to‘xtatish" title="Javobni to‘xtatish"><Square size={17} /></button>
+            : <button type="button" className="send" onClick={() => send()} disabled={!text.trim() && !images.length} aria-label="Yuborish"><Send size={17} /></button>}
         </div>
       </div>
     </div>

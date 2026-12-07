@@ -1,0 +1,38 @@
+const production = process.env.NODE_ENV === "production";
+const SESSION_COOKIE = "novatube_token";
+const SESSION_AGE_MS = 7 * 24 * 60 * 60 * 1000;
+
+function httpOrigin(value) {
+  if (!value) return null;
+  try {
+    const url = new URL(value);
+    if (!["https:", "http:"].includes(url.protocol) || url.username || url.password) return null;
+    return url.origin;
+  } catch {
+    return null;
+  }
+}
+
+const allowedOrigins = new Set((process.env.CLIENT_URL || (production ? "" : "http://localhost:5173"))
+  .split(",").map((value) => httpOrigin(value.trim()))
+  .filter((origin) => origin && (!production || origin.startsWith("https://"))));
+const localhost = /^http:\/\/(localhost|127\.0\.0\.1)(?::\d+)?$/;
+
+function isAllowedOrigin(origin) {
+  return allowedOrigins.has(origin) || (!production && localhost.test(origin));
+}
+
+function cookieOptions() {
+  const sameSite = production && process.env.SESSION_COOKIE_SAME_SITE === "none" ? "none" : "lax";
+  return { httpOnly: true, secure: production, sameSite, path: "/" };
+}
+
+function setSession(res, token) {
+  res.cookie(SESSION_COOKIE, token, { ...cookieOptions(), maxAge: SESSION_AGE_MS });
+}
+
+function clearSession(res) {
+  res.clearCookie(SESSION_COOKIE, cookieOptions());
+}
+
+module.exports = { production, SESSION_COOKIE, httpOrigin, isAllowedOrigin, hasClientOrigin: () => allowedOrigins.size > 0, setSession, clearSession };

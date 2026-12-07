@@ -12,9 +12,6 @@ export function readUserAiHistory(userId) {
   }
   const sessions = readAllAiHistory();
   const owned = sessions.filter((session) => session.ownerId === userId || (!session.ownerId && legacyOwner === userId));
-  owned.forEach((session) => {
-    if (!session.ownerId) updateAiSession(session.scope, session.id, { ownerId: userId });
-  });
   return owned.map((session) => ({ ...session, ownerId: userId }));
 }
 

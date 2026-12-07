@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useSelector } from "react-redux";
 import { useSearchParams } from "react-router-dom";
 import { AnimatePresence, motion } from "framer-motion";
@@ -42,6 +42,8 @@ import {
   saveAiMemory,
   updateAiSession,
 } from "../../utils/smartAiHistory";
+
+const sessionKey = (session) => `${session.scope}:${session.id}`;
 
 const suggestedPrompts = [
   "Menga JavaScriptni o‘rgat.",
@@ -97,7 +99,19 @@ function AIPage({ userId, reloadSessionId }) {
   const sessionId = params.get("session");
   const selectedScope = params.get("scope") || "general";
   const [initialRoute] = useState(() => ({ sessionId, scope: selectedScope, q }));
-  const [history, setHistory] = useState(() => readUserAiHistory(userId));
+  const [localHistory, setHistory] = useState(() => readUserAiHistory(userId));
+  const [remoteHistory, setRemoteHistory] = useState([]);
+  const [historyCursor, setHistoryCursor] = useState(null);
+  const [historyLoading, setHistoryLoading] = useState(false);
+  const historyRequest = useRef(null);
+  const { combined, history } = useMemo(() => {
+    const sessions = new Map(remoteHistory.map((session) => [sessionKey(session), session]));
+    for (const session of localHistory) {
+      const remote = sessions.get(sessionKey(session));
+      if (!remote || remote.updatedAt <= session.updatedAt) sessions.set(sessionKey(session), session);
+    }
+    return { combined: sessions, history: [...sessions.values()].sort((a, b) => b.updatedAt - a.updatedAt) };
+  }, [localHistory, remoteHistory]);
   const [historySyncError, setHistorySyncError] = useState("");
   const [historyOpen, setHistoryOpen] = useState(false);
   const [toolbarMenuOpen, setToolbarMenuOpen] = useState(false);
@@ -178,115 +192,128 @@ function AIPage({ userId, reloadSessionId }) {
   );
   const selectedSession = showingReloadSession
     ? readAiHistory("general").find((session) => session.id === reloadSessionId && session.ownerId === userId) || null
-    : sessionId ? readAiHistory(selectedScope).find((session) => session.id === sessionId && session.ownerId === userId) || null : null;
+    : sessionId ? combined.get(`${selectedScope}:${sessionId}`)
+      || readAiHistory(selectedScope).find((session) => session.id === sessionId && session.ownerId === userId)
+      || null : null;
   const activeSession = selectedSession || (q ? null : history.find((session) => session.active && !session.archived && !session.deletedAt && session.scope === "general"));
   const videoId = selectedScope.startsWith("video:") ? selectedScope.slice("video:".length) : undefined;
 
+  const fetchHistory = useCallback(async (cursor) => {
+    if (historyRequest.current) return;
+    const controller = new AbortController();
+    historyRequest.current = controller;
+    setHistoryLoading(true);
+    try {
+      const { data } = await api.get("/ai/conversations", {
+        params: { view: "all", cursor }, signal: controller.signal
+      });
+      controller.signal.throwIfAborted();
+      const sessions = (data.conversations || []).map((session) => ({ ...session, ownerId: userId }));
+      sessions.forEach((session) => {
+        const key = sessionKey(session);
+        lastSynced.current.set(key, Math.max(lastSynced.current.get(key) || 0, session.updatedAt));
+      });
+      setRemoteHistory((current) => {
+        const merged = new Map(current.map((session) => [sessionKey(session), session]));
+        sessions.forEach((session) => {
+          const key = sessionKey(session);
+          if ((merged.get(key)?.updatedAt || 0) <= session.updatedAt) merged.set(key, session);
+        });
+        return [...merged.values()];
+      });
+      setHistoryCursor(data.nextCursor);
+      setHistorySyncError("");
+    } catch (error) {
+      if (!controller.signal.aborted) setHistorySyncError(error.response?.data?.message || "AI tarixi yuklanmadi.");
+    } finally {
+      if (historyRequest.current === controller) {
+        historyRequest.current = null;
+        setHistoryLoading(false);
+      }
+    }
+  }, [setHistorySyncError, userId]);
+
+  const hasSelectedSession = Boolean(selectedSession);
+  useEffect(() => {
+    if (!sessionId || hasSelectedSession || showingReloadSession) return;
+    const controller = new AbortController();
+    api.get(`/ai/conversations/${encodeURIComponent(sessionId)}`, { signal: controller.signal })
+      .then(({ data }) => {
+        if (!controller.signal.aborted && data.conversation.scope === selectedScope) {
+          const session = { ...data.conversation, ownerId: userId };
+          lastSynced.current.set(sessionKey(session), session.updatedAt);
+          setRemoteHistory((current) => [session, ...current.filter((item) => sessionKey(item) !== sessionKey(session))]);
+        }
+      })
+      .catch(() => {});
+    return () => controller.abort();
+  }, [hasSelectedSession, selectedScope, sessionId, showingReloadSession, userId]);
+
   useEffect(() => {
     let cancelled = false;
+    const controller = new AbortController();
     const syncConversation = (session) => api.put(`/ai/conversations/${encodeURIComponent(session.id)}`, {
       scope: session.scope,
       title: session.title,
-      category: session.category || "General",
+      category: session.category || inferAiCategory(session.messages),
       messages: (session.messages || []).map(({ role, content, createdAt, feedback }) => ({ role, content, createdAt, feedback })),
       pinned: session.pinned === true,
       archived: session.archived === true,
       deletedAt: session.deletedAt || null,
       createdAt: session.createdAt,
       updatedAt: session.updatedAt,
-    });
+    }, { signal: controller.signal });
 
     const refresh = () => {
-      const current = readUserAiHistory(userId);
-      current.forEach((session) => {
-        if (!session.category) {
-          updateAiSession(session.scope, session.id, { category: inferAiCategory(session.messages) });
-        }
-      });
       const refreshed = readUserAiHistory(userId);
       setHistory(refreshed);
       if (cloudReady.current) {
-        const pending = refreshed.filter((session) => lastSynced.current.get(`${session.scope}:${session.id}`) !== session.updatedAt);
+        const pending = refreshed.filter((session) => (lastSynced.current.get(sessionKey(session)) || 0) < session.updatedAt);
         window.clearTimeout(syncTimer.current);
         syncTimer.current = window.setTimeout(() => {
-          Promise.all(pending.map(syncConversation))
-            .then(() => {
-              pending.forEach((session) => lastSynced.current.set(`${session.scope}:${session.id}`, session.updatedAt));
-              setHistorySyncError("");
-            })
-            .catch((error) => setHistorySyncError(error.response?.data?.message || "AI tarixi server bilan sinxronlanmadi."));
+          const syncPending = async () => {
+            for (let start = 0; start < pending.length && !cancelled; start += 5) {
+              await Promise.all(pending.slice(start, start + 5).map(async (session) => {
+                const { data } = await syncConversation(session);
+                lastSynced.current.set(sessionKey(session), data.conversation.updatedAt);
+                if (!cancelled) setRemoteHistory((current) => {
+                  const serverSession = { ...data.conversation, ownerId: userId };
+                  return [serverSession, ...current.filter((item) => sessionKey(item) !== sessionKey(serverSession))];
+                });
+              }));
+            }
+          };
+          syncPending().catch((error) => {
+            if (!cancelled) setHistorySyncError(error.response?.data?.message || "AI tarixi server bilan sinxronlanmadi.");
+          });
         }, 500);
       }
     };
 
-    const loadCloudHistory = async () => {
-      try {
-        const { data } = await api.get("/ai/conversations", { params: { view: "all" } });
-        if (cancelled) return;
-        const local = readUserAiHistory(userId);
-        const merged = new Map(local.map((session) => [`${session.scope}:${session.id}`, session]));
-        const remoteByKey = new Map();
-        (data.conversations || []).forEach((session) => {
-          const normalized = {
-            ...session,
-            ownerId: userId,
-            createdAt: Number.isFinite(Number(session.createdAt)) ? Number(session.createdAt) : Date.parse(session.createdAt),
-            updatedAt: Number.isFinite(Number(session.updatedAt)) ? Number(session.updatedAt) : Date.parse(session.updatedAt),
-            deletedAt: session.deletedAt ? Number(session.deletedAt) || Date.parse(session.deletedAt) : null,
-          };
-          const key = `${normalized.scope}:${normalized.id}`;
-          remoteByKey.set(key, normalized);
-          const localSession = merged.get(key);
-          if (!localSession || normalized.updatedAt > localSession.updatedAt) merged.set(key, normalized);
-        });
-        const mergedSessions = [...merged.values()].sort((a, b) => b.updatedAt - a.updatedAt);
-        const sessionsToSync = mergedSessions.filter((session) => {
-          const remote = remoteByKey.get(`${session.scope}:${session.id}`);
-          return !remote || session.updatedAt > remote.updatedAt;
-        });
-        const syncKeys = new Set(sessionsToSync.map((session) => `${session.scope}:${session.id}`));
-        const byScope = new Map();
-        mergedSessions.forEach((session) => {
-          const group = byScope.get(session.scope) || [];
-          group.push(session);
-          byScope.set(session.scope, group);
-        });
-        byScope.forEach((sessions, scope) => saveAiHistory(scope, sessions));
-        cloudReady.current = true;
-        setHistory(readUserAiHistory(userId));
-        setHistorySyncError("");
-        mergedSessions.forEach((session) => {
-          if (!syncKeys.has(`${session.scope}:${session.id}`)) {
-            lastSynced.current.set(`${session.scope}:${session.id}`, session.updatedAt);
-          }
-        });
-        const syncMissingOrNewerSessions = async () => {
-          for (let index = 0; index < sessionsToSync.length; index += 5) {
-            const batch = sessionsToSync.slice(index, index + 5);
-            await Promise.all(batch.map(syncConversation));
-            batch.forEach((session) => lastSynced.current.set(`${session.scope}:${session.id}`, session.updatedAt));
-          }
-        };
-        syncMissingOrNewerSessions().catch((error) => {
-          if (!cancelled) setHistorySyncError(error.response?.data?.message || "AI tarixi server bilan sinxronlanmadi.");
-        });
-      } catch (error) {
-        if (cancelled) return;
-        cloudReady.current = true;
-        setHistory(readUserAiHistory(userId));
-        setHistorySyncError(error.response?.data?.message || "AI tarixi server bilan sinxronlanmadi.");
-      }
-    };
-
     window.addEventListener("newtube-ai-history-change", refresh);
-    refresh();
-    loadCloudHistory();
+    const initTimer = window.setTimeout(async () => {
+      await fetchHistory();
+      if (cancelled) return;
+      cloudReady.current = true;
+      refresh();
+    }, 0);
     return () => {
       cancelled = true;
+      cloudReady.current = false;
+      window.clearTimeout(initTimer);
+      controller.abort();
+      historyRequest.current?.abort();
+      historyRequest.current = null;
       window.removeEventListener("newtube-ai-history-change", refresh);
       window.clearTimeout(syncTimer.current);
     };
-  }, [userId]);
+  }, [fetchHistory, userId]);
+
+  const cacheConversation = (session) => {
+    const cached = readAiHistory(session.scope);
+    if (cached.some((item) => item.id === session.id && item.updatedAt >= session.updatedAt)) return;
+    saveAiHistory(session.scope, [session, ...cached.filter((item) => item.id !== session.id)]);
+  };
 
   const newChat = () => {
     const session = startNewAiSession("general");
@@ -298,6 +325,7 @@ function AIPage({ userId, reloadSessionId }) {
   };
 
   const selectSession = (session) => {
+    cacheConversation(session);
     openAiSession(session.scope, session.id);
     setParams({ scope: session.scope, session: session.id });
     setHistory(readUserAiHistory(userId));
@@ -306,6 +334,7 @@ function AIPage({ userId, reloadSessionId }) {
   };
 
   const handleHistoryAction = async (session, action, value) => {
+    cacheConversation(session);
     if (action === "rename") {
       updateAiSession(session.scope, session.id, { title: value });
     } else if (action === "pin") {
@@ -325,6 +354,7 @@ function AIPage({ userId, reloadSessionId }) {
       try {
         await api.delete(`/ai/conversations/${encodeURIComponent(session.id)}`);
         removeAiSessionPermanently(session.scope, session.id);
+        setRemoteHistory((current) => current.filter((item) => sessionKey(item) !== sessionKey(session)));
         setHistorySyncError("");
       } catch (error) {
         setHistorySyncError(error.response?.data?.message || "Suhbat serverdan butunlay o‘chirilmadi.");
@@ -342,6 +372,7 @@ function AIPage({ userId, reloadSessionId }) {
     if (!deleted.length || !window.confirm(`Chiqindidagi ${deleted.length} ta suhbatni butunlay o‘chirishni tasdiqlaysizmi?`)) return;
     try {
       await api.delete("/ai/conversations/trash");
+      setRemoteHistory((current) => current.filter((session) => !session.deletedAt));
       deleted.forEach((session) => removeAiSessionPermanently(session.scope, session.id));
       setHistory(readUserAiHistory(userId));
       setHistorySyncError("");
@@ -437,7 +468,7 @@ function AIPage({ userId, reloadSessionId }) {
     }
   };
 
-  const runAiTool = async ({ toolId, prompt, images }) => {
+  const runAiTool = async ({ toolId, prompt, images, signal }) => {
     const definition = aiTools.find((tool) => tool.id === toolId);
     if (!definition) throw new Error("AI vositasi tanlanmagan.");
     const request = getAiToolRequest(toolId, prompt, images, videoId);
@@ -448,7 +479,7 @@ function AIPage({ userId, reloadSessionId }) {
     delete body.capability;
     const { data } = await api.post("/ai/tools", {
       ...body,
-    }, { timeout: 45000 });
+    }, { timeout: AI_REQUEST_TIMEOUT, signal });
     return { text: data.result, sources: data.sources || [] };
   };
 
@@ -507,6 +538,9 @@ function AIPage({ userId, reloadSessionId }) {
           onSelect={selectSession}
           onAction={handleHistoryAction}
           onEmptyTrash={emptyTrash}
+          canLoadMore={Boolean(historyCursor)}
+          loading={historyLoading}
+          onLoadMore={() => fetchHistory(historyCursor)}
         />
         <div className="ai-main-column">
           {historySyncError && <p className="ai-history-sync-error" role="status">{historySyncError}</p>}

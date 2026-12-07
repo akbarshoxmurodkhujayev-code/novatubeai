@@ -3,7 +3,9 @@ const cache = new Map();
 const inflight = new Map();
 const TTL = 10 * 60 * 1000; // kvota tejash uchun 10 daqiqa keshlanadi
 const STATS_TTL = 60 * 1000;
-const SHORTS_TTL = 60 * 1000;
+const SHORTS_TTL = 5 * 60 * 1000;
+const UPSTREAM_TIMEOUT = 5_000;
+const quotaBackoff = new Map();
 
 class ApiError extends Error {
   constructor(status, message) {
@@ -12,46 +14,78 @@ class ApiError extends Error {
   }
 }
 
-async function yt(endpoint, params, ttl = TTL, bypassCache = false) {
+async function remember(key, ttl, load) {
+  const hit = cache.get(key);
+  if (hit && Date.now() - hit.t < ttl) {
+    cache.delete(key);
+    cache.set(key, hit);
+    return hit.data;
+  }
+  cache.delete(key);
+  if (inflight.has(key)) return inflight.get(key);
+  if (inflight.size >= 100) throw new ApiError(503, "YouTube xizmati band. Qayta urinib ko‘ring.");
+
+  const request = Promise.resolve().then(load).then((data) => {
+    cache.set(key, { t: Date.now(), data });
+    if (cache.size > 500) cache.delete(cache.keys().next().value);
+    return data;
+  });
+  inflight.set(key, request);
+  try {
+    return await request;
+  } finally {
+    inflight.delete(key);
+  }
+}
+
+async function yt(endpoint, params, ttl = TTL) {
   const key = process.env.YOUTUBE_API_KEY;
-  if (!key) throw new ApiError(503, "YOUTUBE_API_KEY sozlanmagan. server/.env fayliga qo'shing.");
+  if (!key) throw new ApiError(503, "YouTube xizmati sozlanmagan.");
 
   const url = new URL(`${BASE}/${endpoint}`);
   for (const [k, v] of Object.entries(params)) if (v !== undefined && v !== "") url.searchParams.set(k, v);
+  url.searchParams.sort();
   const cacheKey = url.toString();
-  const hit = cache.get(cacheKey);
-  if (!bypassCache && hit && Date.now() - hit.t < ttl) return hit.data;
-
   url.searchParams.set("key", key);
 
-  if (inflight.has(cacheKey)) return inflight.get(cacheKey);
+  return remember(cacheKey, ttl, async () => {
+    const retryMs = (quotaBackoff.get(endpoint) || 0) - Date.now();
+    if (retryMs > 0) {
+      const error = new ApiError(429, "YouTube so‘rov limiti tugadi.");
+      error.retryAfterSeconds = Math.ceil(retryMs / 1000);
+      throw error;
+    }
 
-  const request = (async () => {
-    const res = await fetch(url);
-    const data = await res.json().catch(() => ({}));
+    const signal = AbortSignal.timeout(UPSTREAM_TIMEOUT);
+    let res;
+    let data;
+    try {
+      res = await fetch(url, { signal });
+      data = await res.json();
+    } catch {
+      throw signal.aborted
+        ? new ApiError(504, "YouTube javobi kechikdi. Qayta urinib ko‘ring.")
+        : new ApiError(502, "YouTube bilan bog‘lanib bo‘lmadi.");
+    }
 
     if (!res.ok) {
       const reason = data?.error?.errors?.[0]?.reason;
       const text = data?.error?.message || "";
-      console.error("YouTube API xatosi:", res.status, reason || text);
-      if (reason === "quotaExceeded") throw new ApiError(429, "YouTube kunlik limiti tugadi. Ertaga qayta urinib ko'ring.");
+      console.warn(JSON.stringify({ event: "youtube_upstream_error", endpoint, status: res.status }));
+      if (res.status === 429 || ["quotaExceeded", "dailyLimitExceeded", "rateLimitExceeded", "userRateLimitExceeded"].includes(reason)) {
+        quotaBackoff.set(endpoint, Date.now() + 60_000);
+        const error = new ApiError(429, "YouTube so‘rov limiti tugadi.");
+        error.retryAfterSeconds = 60;
+        throw error;
+      }
       if (reason === "commentsDisabled") throw new ApiError(403, "Bu videoda YouTube izohlari o'chirilgan.");
       if (reason === "accessNotConfigured" || reason === "forbidden") throw new ApiError(503, "Google Cloud'da YouTube Data API v3 yoqilmagan yoki kalit cheklangan.");
       if (/API key/i.test(text)) throw new ApiError(503, "YouTube API kaliti noto'g'ri.");
-      throw new ApiError(502, "YouTube API xatosi: " + (text || res.status));
+      throw new ApiError(502, "YouTube so‘rovni bajara olmadi.");
     }
 
-    cache.set(cacheKey, { t: Date.now(), data });
-    if (cache.size > 500) cache.delete(cache.keys().next().value);
     return data;
-  })();
-
-  inflight.set(cacheKey, request);
-  try {
-    return await request;
-  } finally {
-    inflight.delete(cacheKey);
-  }
+  });
 }
 
 const toSeconds = (iso = "") => {
@@ -81,19 +115,7 @@ async function getChannelAvatarMap(channelIds) {
     id: channelIds.join(","),
     maxResults: channelIds.length
   }, STATS_TTL);
-  return new Map((data.items || []).map((channel) => {
-    const stats = channel.statistics || {};
-    return [channel.id, {
-      avatar: channel.snippet?.thumbnails?.default?.url
-        || channel.snippet?.thumbnails?.medium?.url
-        || channel.snippet?.thumbnails?.high?.url
-        || "",
-      subscribers: stats.hiddenSubscriberCount ? null : countOrNull(stats.subscriberCount),
-      subscriberCountHidden: Boolean(stats.hiddenSubscriberCount),
-      videos: countOrNull(stats.videoCount),
-      views: countOrNull(stats.viewCount)
-    }];
-  }));
+  return new Map((data.items || []).map((channel) => [channel.id, channelMetadata(channel)]));
 }
 
 function attachChannelAvatars(items, channels) {
@@ -116,10 +138,31 @@ async function addChannelAvatars(items) {
   return attachChannelAvatars(items, channels);
 }
 
-async function details(ids, full = false, bypassCache = false) {
+async function details(ids, full = false, embeddableOnly = false) {
   if (!ids.length) return [];
-  const d = await yt("videos", { part: "snippet,contentDetails,statistics", id: ids.join(","), maxResults: 50 }, TTL, bypassCache);
-  return (d.items || []).map((v) => norm(v, full));
+  const part = embeddableOnly ? "snippet,contentDetails,statistics,status" : "snippet,contentDetails,statistics";
+  const data = await yt("videos", { part, id: [...new Set(ids)].sort().join(",") });
+  const byId = new Map((data.items || []).map((video) => [video.id, video]));
+  return ids.map((id) => byId.get(id))
+    .filter((video) => video && (!embeddableOnly || video.status?.embeddable))
+    .map((video) => norm(video, full));
+}
+
+async function getChannelInfo(id) {
+  const data = await yt("channels", { part: "snippet,statistics,contentDetails", id }, STATS_TTL);
+  const channel = data.items?.[0];
+  if (!channel) throw new ApiError(404, "Kanal topilmadi");
+  return channel;
+}
+
+async function getChannelUploads(id, pageToken) {
+  const channel = await getChannelInfo(id);
+  const playlistId = channel.contentDetails?.relatedPlaylists?.uploads;
+  if (!playlistId) return { items: [], nextPageToken: null };
+  const page = await yt("playlistItems", { part: "contentDetails", playlistId, maxResults: 12, pageToken });
+  const ids = (page.items || []).map((item) => item.contentDetails?.videoId).filter(Boolean);
+  const items = await details(ids, false, true);
+  return { items: attachChannelAvatars(items, new Map([[id, channelMetadata(channel)]])), nextPageToken: page.nextPageToken || null };
 }
 
 async function trending({ pageToken } = {}) {
@@ -165,15 +208,14 @@ function seededShuffle(items, seedValue) {
 }
 
 async function search({ q, pageToken, channelId, order, shorts, limit, refresh, refreshSeed, publishedAfter } = {}) {
-  const bypassCache = shorts && Boolean(refresh);
   const d = await yt("search", {
     part: "snippet", type: "video", maxResults: shorts ? Math.min(50, Math.max(1, Number(limit) || 50)) : 12, q, pageToken, channelId, order: shorts ? (refresh ? "relevance" : "date") : order,
     videoEmbeddable: "true", safeSearch: "moderate", videoDuration: shorts ? "short" : undefined, publishedAfter
-  }, shorts ? SHORTS_TTL : TTL, bypassCache);
+  }, shorts ? SHORTS_TTL : TTL);
   const ids = (d.items || []).map((i) => i.id?.videoId).filter(Boolean);
   const channelIds = [...new Set((d.items || []).map((item) => item.snippet?.channelId).filter(Boolean))];
   let [items, channels] = await Promise.all([
-    details(ids, false, bypassCache),
+    details(ids),
     getChannelAvatarMap(channelIds),
   ]);
   if (shorts) items = items.filter((v) => v.duration > 0 && v.duration <= 180);
@@ -222,13 +264,13 @@ async function getVideoComments(id) {
 }
 
 async function getChannelStats(id) {
-  const data = await yt("channels", { part: "snippet,statistics", id }, STATS_TTL);
-  const channel = data.items?.[0];
-  if (!channel) throw new ApiError(404, "Kanal statistikasi topilmadi");
+  const channel = await getChannelInfo(id);
+  return { id: channel.id, title: channel.snippet?.title || "", ...channelMetadata(channel) };
+}
+
+function channelMetadata(channel) {
   const stats = channel.statistics || {};
   return {
-    id: channel.id,
-    title: channel.snippet?.title || "",
     avatar: channel.snippet?.thumbnails?.default?.url
       || channel.snippet?.thumbnails?.medium?.url
       || channel.snippet?.thumbnails?.high?.url
@@ -241,14 +283,20 @@ async function getChannelStats(id) {
 }
 
 async function getTranscript(id) {
-  const cacheKey = `transcript:${id}`;
-  const hit = cache.get(cacheKey);
-  if (hit && Date.now() - hit.t < TTL) return hit.data;
-
   try {
+    return await remember(`transcript:${id}`, SHORTS_TTL, () => fetchTranscript(id));
+  } catch {
+    return "";
+  }
+}
+
+async function fetchTranscript(id) {
+    const signal = AbortSignal.timeout(UPSTREAM_TIMEOUT);
     const page = await fetch(`https://www.youtube.com/watch?v=${encodeURIComponent(id)}`, {
-      headers: { "user-agent": "Mozilla/5.0", "accept-language": "uz,en;q=0.8,ru;q=0.7" }
+      headers: { "user-agent": "Mozilla/5.0", "accept-language": "uz,en;q=0.8,ru;q=0.7" },
+      signal
     });
+    if (!page.ok) return "";
     const html = await page.text();
     const marker = "ytInitialPlayerResponse = ";
     const start = html.indexOf(marker);
@@ -283,7 +331,10 @@ async function getTranscript(id) {
     const track = tracks.find((item) => item.languageCode === "uz")
       || tracks.find((item) => item.languageCode?.startsWith("en"))
       || tracks[0];
-    const transcriptResponse = await fetch(track.baseUrl + "&fmt=json3");
+    const captionUrl = new URL(track.baseUrl);
+    if (captionUrl.origin !== "https://www.youtube.com" || captionUrl.pathname !== "/api/timedtext") return "";
+    captionUrl.searchParams.set("fmt", "json3");
+    const transcriptResponse = await fetch(captionUrl, { signal, redirect: "error" });
     if (!transcriptResponse.ok) return "";
     const json = await transcriptResponse.json();
     const text = (json.events || [])
@@ -292,13 +343,7 @@ async function getTranscript(id) {
       .join(" ")
       .replace(/\s+/g, " ")
       .trim();
-    const result = text.slice(0, 12000);
-    cache.set(cacheKey, { t: Date.now(), data: result });
-    return result;
-  } catch (error) {
-    console.warn("Video transcript yuklanmadi:", error.message);
-    return "";
-  }
+    return text.slice(0, 12000);
 }
 
-module.exports = { trending, search, getVideo, getVideoStats, getVideoComments, getChannelStats, getTranscript, ApiError };
+module.exports = { trending, search, getVideo, getVideoStats, getVideoComments, getChannelStats, getChannelUploads, getTranscript, ApiError };

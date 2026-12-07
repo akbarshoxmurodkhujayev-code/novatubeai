@@ -1,4 +1,5 @@
 const AIConversation = require("../models/AIConversation");
+const { pageFilter, splitPage } = require("../utils/cursorPage");
 
 const categories = new Set(["Programming", "Education", "YouTube", "Translation", "Technology", "General"]);
 const escapeRegex = (value) => value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -34,8 +35,14 @@ async function listConversations(req, res) {
     const matcher = new RegExp(escapeRegex(search), "i");
     filter.$or = [{ title: matcher }, { "messages.content": matcher }];
   }
-  const conversations = await AIConversation.find(filter).sort({ clientUpdatedAt: -1 }).limit(200).lean();
-  res.json({ success: true, conversations: conversations.map(toClient) });
+  const cursor = pageFilter(req.query.cursor, "clientUpdatedAt");
+  const query = cursor ? { $and: [filter, cursor] } : filter;
+  const size = 20;
+  const rows = await AIConversation.find(query)
+    .select("externalId scope title category messages pinned archived deletedAt clientCreatedAt clientUpdatedAt")
+    .sort({ clientUpdatedAt: -1, _id: -1 }).limit(size + 1).lean();
+  const { items, nextCursor } = splitPage(rows, "clientUpdatedAt", size);
+  res.json({ success: true, conversations: items.map(toClient), nextCursor });
 }
 
 async function getConversation(req, res) {
@@ -73,13 +80,21 @@ async function syncConversation(req, res) {
     archived: archived === true,
     deletedAt: deletedAt ? parseDate(deletedAt, now) : null,
     clientCreatedAt: parseDate(createdAt, now),
-    clientUpdatedAt: parseDate(updatedAt, now)
+    clientUpdatedAt: new Date(Math.min(parseDate(updatedAt, now).getTime(), now.getTime() + 60_000))
   };
-  const conversation = await AIConversation.findOneAndUpdate(
-    { user: req.user._id, externalId },
-    { $set: data, $setOnInsert: { user: req.user._id, externalId } },
-    { new: true, upsert: true, runValidators: true, setDefaultsOnInsert: true }
-  );
+  const owner = { user: req.user._id, externalId };
+  let conversation;
+  try {
+    conversation = await AIConversation.findOneAndUpdate(
+      { ...owner, clientUpdatedAt: { $lte: data.clientUpdatedAt } },
+      { $set: data, $setOnInsert: owner },
+      { returnDocument: "after", upsert: true, runValidators: true, setDefaultsOnInsert: true }
+    );
+  } catch (error) {
+    if (error.code !== 11000) throw error;
+    conversation = await AIConversation.findOne(owner);
+    if (!conversation) throw error;
+  }
   return res.json({ success: true, conversation: toClient(conversation) });
 }
 

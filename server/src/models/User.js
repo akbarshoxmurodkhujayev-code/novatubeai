@@ -96,5 +96,9 @@ const userSchema = new mongoose.Schema(
 userSchema.index({ username: 1 }, { unique: true, sparse: true });
 userSchema.index({ googleId: 1 }, { unique: true, sparse: true });
 
+userSchema.index({ emailVerificationToken: 1 }, { sparse: true });
+userSchema.index({ passwordResetToken: 1 }, { sparse: true });
+userSchema.index({ createdAt: -1, _id: -1 });
+
 module.exports = mongoose.model("User", userSchema);
    

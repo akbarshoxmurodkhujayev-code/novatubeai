@@ -1,30 +1,26 @@
 const express = require("express");
 const { protect } = require("../middleware/authMiddleware");
+const apiLimiter = require("../middleware/rateLimits");
 const yt = require("../services/youtube");
 
 const router = express.Router();
 router.use(protect);
-router.use((req, res, next) => {
-  res.set("Cache-Control", "private, max-age=60");
-  next();
-});
 
 const VIDEO_ID = /^[\w-]{11}$/;
 const CHANNEL_ID = /^UC[\w-]{22}$/;
 const ok = (data) => ({ success: true, ...data });
-const noCache = (req, res, next) => {
-  res.set("Cache-Control", "private, no-store");
-  next();
-};
+const readPage = (req) => typeof req.query.pageToken === "string" ? req.query.pageToken.slice(0, 1024) : undefined;
 
 router.get("/trending", async (req, res) => {
-  res.json(ok(await yt.trending({ pageToken: req.query.pageToken })));
+  res.json(ok(await yt.trending({ pageToken: readPage(req) })));
 });
 
-router.get("/search", async (req, res) => {
+const searchLimiter = apiLimiter({ windowMs: 15 * 60 * 1000, limit: 40, identity: true });
+
+router.get("/search", searchLimiter, async (req, res) => {
   const q = String(req.query.q || "").trim().slice(0, 100);
   if (!q) return res.json(ok({ items: [], nextPageToken: null }));
-  res.json(ok(await yt.search({ q, pageToken: req.query.pageToken })));
+  res.json(ok(await yt.search({ q, pageToken: readPage(req) })));
 });
 
 const SHORTS_QUERIES = [
@@ -49,10 +45,9 @@ const SHORTS_QUERIES = [
   "pets shorts",
   "fashion shorts",
 ];
-let shortsCursor = 0;
-const recentShortsIds = new Set();
+const DAY_MS = 86_400_000;
 
-router.get("/shorts", noCache, async (req, res) => {
+router.get("/shorts", searchLimiter, async (req, res) => {
   const requestedQuery = String(req.query.q || "").trim().slice(0, 80);
   const isRefresh = Boolean(req.query.refresh);
   const requestedLimit = Number(req.query.limit);
@@ -60,49 +55,31 @@ router.get("/shorts", noCache, async (req, res) => {
     ? Math.min(requestedLimit, 50)
     : 50;
 
-  if (isRefresh && !requestedQuery) {
-    shortsCursor = (shortsCursor + 1) % SHORTS_QUERIES.length;
-  }
-
-  const q = requestedQuery
-    ? `${requestedQuery} #shorts`
-    : `${SHORTS_QUERIES[shortsCursor]} #shorts`;
-  const publishedAfter = isRefresh
-    ? new Date(Date.now() - 7 * 24 * 60 * 60 * 1000).toISOString()
-    : undefined;
+  const seed = isRefresh ? String(req.query.refreshSeed || req.query.refresh).slice(0, 160) : "";
+  const timestamp = seed.match(/(?:^|-)(\d{13})(?=-|$)/)?.[1];
+  const day = timestamp ? Math.floor(Number(timestamp) / DAY_MS) : 0;
+  const q = `${requestedQuery || SHORTS_QUERIES[day % SHORTS_QUERIES.length]} #shorts`;
+  const publishedAfter = day ? new Date((day - 7) * DAY_MS).toISOString() : undefined;
 
   const result = await yt.search({
     q,
     limit,
-    pageToken: req.query.pageToken,
+    pageToken: readPage(req),
     shorts: true,
     refresh: isRefresh,
-    refreshSeed: req.query.refreshSeed || req.query.refresh,
+    refreshSeed: seed,
     publishedAfter,
   });
 
-  let items = result.items;
-  if (isRefresh && !req.query.pageToken) {
-    items = items.filter((item) => !recentShortsIds.has(item.id));
-  }
-
-  for (const item of items) {
-    recentShortsIds.add(item.id);
-  }
-  if (recentShortsIds.size > 300) {
-    const oldestIds = [...recentShortsIds].slice(0, 150);
-    for (const id of oldestIds) recentShortsIds.delete(id);
-  }
-
-  res.json(ok({ ...result, items }));
+  res.json(ok(result));
 });
 
 router.get("/channel/:id", async (req, res) => {
   if (!CHANNEL_ID.test(req.params.id)) return res.status(400).json({ success: false, message: "Noto'g'ri kanal ID" });
-  res.json(ok(await yt.search({ channelId: req.params.id, order: "date", pageToken: req.query.pageToken })));
+  res.json(ok(await yt.getChannelUploads(req.params.id, readPage(req))));
 });
 
-router.get("/channel/:id/stats", noCache, async (req, res) => {
+router.get("/channel/:id/stats", async (req, res) => {
   if (!CHANNEL_ID.test(req.params.id)) return res.status(400).json({ success: false, message: "Noto'g'ri kanal ID" });
   res.json(ok({ channel: await yt.getChannelStats(req.params.id) }));
 });
@@ -112,14 +89,20 @@ router.get("/video/:id", async (req, res) => {
   res.json(ok({ video: await yt.getVideo(req.params.id) }));
 });
 
-router.get("/video/:id/stats", noCache, async (req, res) => {
+router.get("/video/:id/stats", async (req, res) => {
   if (!VIDEO_ID.test(req.params.id)) return res.status(400).json({ success: false, message: "Noto'g'ri video ID" });
   res.json(ok({ stats: await yt.getVideoStats(req.params.id) }));
 });
 
-router.get("/video/:id/comments", noCache, async (req, res) => {
+router.get("/video/:id/comments", async (req, res) => {
   if (!VIDEO_ID.test(req.params.id)) return res.status(400).json({ success: false, message: "Noto'g'ri video ID" });
   res.json(ok({ comments: await yt.getVideoComments(req.params.id) }));
 });
 
+router.use((error, req, res, next) => {
+  if (!(error instanceof yt.ApiError) || res.headersSent) return next(error);
+  const retryAfterSeconds = error.retryAfterSeconds;
+  if (retryAfterSeconds) res.set("Retry-After", String(retryAfterSeconds));
+  return res.status(error.status).json({ success: false, message: error.message, retryAfterSeconds, requestId: req.id });
+});
 module.exports = router;

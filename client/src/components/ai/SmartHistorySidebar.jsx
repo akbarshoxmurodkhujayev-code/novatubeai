@@ -42,6 +42,9 @@ export default function SmartHistorySidebar({
   onSelect,
   onAction,
   onEmptyTrash,
+  canLoadMore,
+  onLoadMore,
+  loading,
 }) {
   const [query, setQuery] = useState("");
   const [category, setCategory] = useState("all");
@@ -179,7 +182,8 @@ export default function SmartHistorySidebar({
         </select>
         {view === "trash" && <button type="button" className="smart-history-empty-trash" disabled={!filtered.length} onClick={onEmptyTrash}>Tozalash</button>}
       </div>
-      <div className="smart-history-content">
+      <div className="smart-history-content" aria-busy={loading}>
+        {loading && <p className="muted" role="status">Tarix yuklanmoqda…</p>}
         {view === "chats" && pinned.length > 0 && (
           <section className="smart-history-group">
             <button type="button" className="smart-history-group-title" onClick={() => setPinnedOpen((open) => !open)}>
@@ -194,13 +198,14 @@ export default function SmartHistorySidebar({
             <div className="smart-history-items"><AnimatePresence initial={false}>{group.items.map(renderItem)}</AnimatePresence></div>
           </section>
         ))}
-        {!filtered.length && (
+        {!filtered.length && !loading && (
           <div className="smart-history-empty-state">
             <Search size={19} />
             <strong>{query ? "Mos suhbat topilmadi" : view === "trash" ? "Chiqindi bo‘sh" : view === "archive" ? "Arxiv bo‘sh" : "Hali suhbat yo‘q"}</strong>
             <span>{query ? "Boshqa so‘z bilan qidirib ko‘ring." : "Yangi suhbat boshlaganingizda u shu yerda ko‘rinadi."}</span>
           </div>
         )}
+        {canLoadMore && <button className="btn ghost" type="button" onClick={onLoadMore} disabled={loading}>Yana yuklash</button>}
       </div>
       <AnimatePresence>
         {renameTarget && (

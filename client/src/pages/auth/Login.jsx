@@ -37,7 +37,11 @@ function Login() {
     setGoogleLoading(true);
     try {
       await api.post("/auth/google", { credential });
-      await dispatch(getMe());
+      const result = await dispatch(getMe({ refresh: true }));
+      if (!getMe.fulfilled.match(result) || !result.payload) {
+        setToast("Sessiya ochilmadi. Brauzer cookie sozlamalarini tekshiring.");
+        return;
+      }
       navigate("/");
     } catch (requestError) {
       setToast(requestError.response?.data?.message || "Google orqali kirib bo'lmadi");

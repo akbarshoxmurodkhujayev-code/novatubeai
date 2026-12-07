@@ -34,10 +34,10 @@ export default function useVideoMeta(videoId, enabled = true) {
 
   useEffect(() => {
     if (!enabled || !videoId) return;
-    let alive = true;
-    api.get(`/social/videos/${videoId}/meta`)
+    const controller = new AbortController();
+    api.get(`/social/videos/${videoId}/meta`, { signal: controller.signal })
       .then((r) => {
-        if (alive && !reactionRequestRef.current) {
+        if (!controller.signal.aborted && !reactionRequestRef.current) {
           updateMeta({
             likes: r.data.likes,
             liked: r.data.liked,
@@ -48,8 +48,8 @@ export default function useVideoMeta(videoId, enabled = true) {
           setError("");
         }
       })
-      .catch((e) => alive && setError(e.response?.data?.message || "Video reaksiyalarini yuklab bo'lmadi"));
-    return () => { alive = false; };
+      .catch((e) => { if (!controller.signal.aborted) setError(e.response?.data?.message || "Video reaksiyalarini yuklab bo'lmadi"); });
+    return () => controller.abort();
   }, [videoId, enabled, updateMeta]);
 
   const toggleReaction = async (reaction) => {

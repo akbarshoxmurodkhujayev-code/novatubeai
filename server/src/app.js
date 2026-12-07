@@ -1,125 +1,82 @@
-
 const express = require("express");
 const cors = require("cors");
 const helmet = require("helmet");
 const cookieParser = require("cookie-parser");
-const rateLimit = require("express-rate-limit");
-const path = require("path");
-
-const authRoutes = require("./routes/authRoutes");
-const adminRoutes = require("./routes/adminRoutes");
-const ytRoutes = require("./routes/ytRoutes");
-const socialRoutes = require("./routes/socialRoutes");
-const aiRoutes = require("./routes/aiRoutes");
-const aiConversationRoutes = require("./routes/aiConversationRoutes");
+const mongoose = require("mongoose");
+const { isAllowedOrigin } = require("./config/http");
+const apiLimiter = require("./middleware/rateLimits");
+const { requestContext, verifyBrowserOrigin } = require("./middleware/requestSecurity");
+const { avatarDirectory } = require("./services/avatarStorage");
 
 const app = express();
+const trustedHops = process.env.TRUST_PROXY_HOPS || "0";
+if (!/^[0-3]$/.test(trustedHops)) throw new Error("TRUST_PROXY_HOPS must be between 0 and 3");
+app.set("trust proxy", Number(trustedHops));
+app.locals.draining = false;
 
-// Google Identity Services uses its hosted script, iframe, and token endpoints.
-app.use(helmet({
-  contentSecurityPolicy: {
-    directives: {
-      ...helmet.contentSecurityPolicy.getDefaultDirectives(),
-      "script-src": ["'self'", "https://accounts.google.com/gsi/client"],
-      "frame-src": ["'self'", "https://accounts.google.com/gsi/", "https://www.youtube.com", "https://www.youtube-nocookie.com"],
-      "connect-src": ["'self'", "https://accounts.google.com/gsi/"],
-      "img-src": ["'self'", "data:", "https:"]
-    }
-  }
+app.use(requestContext);
+app.use(helmet());
+app.use(cors({
+  origin(origin, callback) {
+    callback(null, Boolean(origin && isAllowedOrigin(origin)));
+  },
+  credentials: true,
+  exposedHeaders: ["Retry-After", "RateLimit", "RateLimit-Policy", "X-Request-Id"]
 }));
-
-// CORS sozlamalari
-const allowed = (process.env.CLIENT_URL || "http://localhost:5173")
-  .split(",")
-  .map((url) => url.trim());
-
-const localhost = /^http:\/\/(localhost|127\.0\.0\.1):\d+$/;
-
-app.use(
-  cors({
-    origin: (origin, callback) => {
-      const isAllowed =
-        !origin ||
-        allowed.includes(origin) ||
-        (process.env.NODE_ENV !== "production" &&
-          localhost.test(origin));
-
-      if (isAllowed) {
-        return callback(null, true);
-      }
-
-      return callback(new Error("CORS ruxsat bermadi"));
-    },
-    credentials: true,
-  })
-);
-
-// Middleware
-app.use("/api/ai", express.json({ limit: "8mb" }));
-app.use(express.json({ limit: "2mb" }));
-app.use(express.urlencoded({ extended: true }));
-app.use(cookieParser());
-app.use("/uploads/profiles", express.static(path.join(__dirname, "uploads/profiles"), {
+app.use("/uploads/profiles", express.static(avatarDirectory, {
   fallthrough: false,
   maxAge: "1y",
   immutable: true,
-  setHeaders: (response) => {
-    response.setHeader("Cross-Origin-Resource-Policy", "cross-origin");
+  setHeaders(res) {
+    res.setHeader("Cross-Origin-Resource-Policy", "cross-origin");
   }
 }));
 
-// Rate limit
-app.use(
-  rateLimit({
-    windowMs: 15 * 60 * 1000,
-    limit: 1000,
-    standardHeaders: "draft-8",
-    legacyHeaders: false,
-    message: {
-      success: false,
-      message: "Juda ko'p so'rov yuborildi. Keyinroq urinib ko'ring.",
-    },
-  })
-);
-
-// API routes
-app.use("/api/auth", authRoutes);
-app.use("/api/admin", adminRoutes);
-app.use("/api/yt", ytRoutes);
-app.use("/api/social", socialRoutes);
-app.use("/api/ai/conversations", aiConversationRoutes);
-app.use("/api/ai", aiRoutes);
-
-// Health check
-app.get("/api/health", (req, res) => {
-  res.status(200).json({
-    success: true,
-    message: "NewTube AI API ishlayapti",
-  });
+app.get(["/api/health", "/api/health/live"], (req, res) => {
+  res.set("Cache-Control", "no-store").json({ success: true, status: "live" });
+});
+app.get("/api/health/ready", (req, res) => {
+  const ready = !app.locals.draining && mongoose.connection.readyState === 1;
+  res.set("Cache-Control", "no-store").status(ready ? 200 : 503)
+    .json({ success: ready, status: ready ? "ready" : "unavailable" });
 });
 
-// 404 handler
+app.use("/api", (req, res, next) => {
+  res.set("Cache-Control", "no-store");
+  if (app.locals.draining) return res.status(503).json({ success: false, message: "Xizmat vaqtincha band." });
+  next();
+});
+app.use("/api", verifyBrowserOrigin);
+app.use("/api", apiLimiter({ windowMs: 15 * 60 * 1000, limit: 1000 }));
+app.use("/api", cookieParser());
+
+const json = express.json({ limit: "32kb", inflate: false });
+app.use("/api/auth", require("./routes/authRoutes"));
+app.use("/api/admin", json, require("./routes/adminRoutes"));
+app.use("/api/yt", require("./routes/ytRoutes"));
+app.use("/api/social", json, require("./routes/socialRoutes"));
+app.use("/api/ai/conversations", require("./routes/aiConversationRoutes"));
+app.use("/api/ai", require("./routes/aiRoutes"));
+
 app.use((req, res) => {
-  res.status(404).json({
-    success: false,
-    message: "API manzili topilmadi",
-  });
+  res.status(404).json({ success: false, message: "API manzili topilmadi" });
 });
 
-// Global error handler
-app.use((err, req, res, next) => {
-  if (res.headersSent) {
-    return next(err);
-  }
-
-  console.error("Server xatosi:", err.message);
-
-  res.status(err.status || 500).json({
+app.use((error, req, res, next) => {
+  if (res.headersSent) return next(error);
+  const status = Number.isInteger(error.status) && error.status >= 400 && error.status <= 599 ? error.status : 500;
+  if (status >= 500) console.error(JSON.stringify({ event: "api_error", status, requestId: req.id, type: error.name }));
+  const messages = {
+    400: "So‘rov ma’lumotlari noto‘g‘ri.",
+    404: "Manzil topilmadi.",
+    413: "So‘rov hajmi ruxsat etilgan chegaradan katta.",
+    415: "So‘rov formati qo‘llab-quvvatlanmaydi.",
+    503: "Xizmat vaqtincha ishlamayapti."
+  };
+  res.set("Cache-Control", "no-store").status(status).json({
     success: false,
-    message:
-      err.status && err.status < 500
-        ? err.message
-        : "Serverda xatolik yuz berdi",
+    message: messages[status] || "Serverda xatolik yuz berdi",
+    requestId: req.id
   });
 });
 

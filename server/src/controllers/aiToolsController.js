@@ -37,6 +37,7 @@ exports.runTool = async (req, res) => {
   }
   if (imageError) return sendError(res, 400, imageError);
 
+  const signal = res.locals?.generationSignal;
   let promptContext = context;
   if (tool === "video") {
     const videoId = String(req.body?.videoId || "");
@@ -54,19 +55,13 @@ exports.runTool = async (req, res) => {
     const key = process.env.TAVILY_API_KEY;
     if (!key) return sendError(res, 503, "Internet tadqiqoti hozircha mavjud emas: serverda TAVILY_API_KEY sozlanmagan.");
     try {
-      const controller = new AbortController();
-      const timeout = setTimeout(() => controller.abort(), 10000);
-      let response;
-      try {
-        response = await fetch("https://api.tavily.com/search", {
-          method: "POST",
-          headers: { "content-type": "application/json" },
-          body: JSON.stringify({ api_key: key, query: prompt, search_depth: "basic", max_results: 5, include_answer: false }),
-          signal: controller.signal,
-        });
-      } finally {
-        clearTimeout(timeout);
-      }
+      const timeout = AbortSignal.timeout(10_000);
+      const response = await fetch("https://api.tavily.com/search", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ api_key: key, query: prompt, search_depth: "basic", max_results: 5, include_answer: false }),
+        signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
+      });
       if (!response.ok) return sendError(res, response.status === 401 ? 503 : 502, "Internet qidiruv provayderi so‘rovni bajara olmadi.");
       const data = await response.json();
       const results = Array.isArray(data.results) ? data.results.slice(0, 5) : [];
@@ -75,6 +70,7 @@ exports.runTool = async (req, res) => {
       const reply = await generateCompletion({
         system: "Research assistant. Summarize only the supplied search result snippets. Distinguish supported claims from uncertainty. Cite sources using the supplied numeric labels; never invent citations.",
         messages: [{ role: "user", content: `${prompt}\n\nSearch results:\n${sourceContext}` }],
+        signal,
         timeoutMs: 35000,
         maxTokens: 1400,
       });
@@ -92,7 +88,7 @@ exports.runTool = async (req, res) => {
         }),
       });
     } catch (error) {
-      return sendError(res, error.status || 502, error.status ? error.message : "Internet tadqiqoti bajarilmadi.");
+      if (!signal?.aborted) return sendError(res, error.status || 502, error.status ? error.message : "Internet tadqiqoti bajarilmadi.");
     }
   }
 
@@ -103,13 +99,14 @@ exports.runTool = async (req, res) => {
       system: `${toolInstructions[tool] || "Answer the user using only the supplied context."}\nRespond in the language used by the user. Never fabricate sources.`,
       messages: [{ role: "user", content: userContent }],
       images,
+      signal,
       timeoutMs: 35000,
       maxTokens: 1800,
     });
     if (!result) return sendError(res, 502, "AI javobi bo‘sh qaytdi.");
     return res.json({ success: true, tool, result });
   } catch (error) {
-    return sendError(res, error.status || 502, error.status ? error.message : "AI vositasi so‘rovni bajara olmadi.");
+    if (!signal?.aborted) return sendError(res, error.status || 502, error.status ? error.message : "AI vositasi so‘rovni bajara olmadi.");
   }
 };
 

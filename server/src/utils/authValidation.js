@@ -13,7 +13,7 @@ const isValidEmail = (email) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(String(email |
 
 const validatePassword = (password) => {
   const value = String(password || "");
-  if (value.length < 8 || value.length > 128) return "Parol 8-128 belgi orasida bo'lsin";
+  if (value.length < 8 || Buffer.byteLength(value, "utf8") > 72) return "Parol kamida 8 belgi va ko‘pi bilan 72 bayt bo‘lsin.";
   if (/^(.)\1+$/.test(value) || /(password|qwerty|123456|abcdef|letmein|welcome|admin|iloveyou|abc123)/i.test(value)) {
     return "Bu parol juda sodda. Boshqa parol tanlang";
   }

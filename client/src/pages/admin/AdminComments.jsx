@@ -1,14 +1,10 @@
-import { useEffect, useState } from "react";
+import useAdminList from "../../hooks/useAdminList";
 import api from "../../api/api";
 import { timeAgo } from "../../utils/format";
 
 export default function AdminComments() {
-  const [list, setList] = useState([]);
-  const [err, setErr] = useState("");
-
-  useEffect(() => {
-    api.get("/admin/comments").then((r) => setList(r.data.comments)).catch((e) => setErr(e.response?.data?.message || "Yuklab bo'lmadi"));
-  }, []);
+  const { items: list, setItems: setList, error: err, setError: setErr, loading, cursor, load } =
+    useAdminList("/admin/comments", "comments");
 
   const remove = async (c) => {
     if (!window.confirm("Izoh o'chirilsinmi?")) return;
@@ -36,8 +32,10 @@ export default function AdminComments() {
             ))}
           </tbody>
         </table>
-        {list.length === 0 && !err && <p className="muted pad">Hali izoh yo'q.</p>}
+        {loading && <p className="muted pad" role="status">Yuklanmoqda…</p>}
+        {list.length === 0 && !err && !loading && <p className="muted pad">Hali izoh yo'q.</p>}
       </div>
+      {cursor && <button className="btn ghost" type="button" onClick={() => load(cursor)} disabled={loading}>Yana yuklash</button>}
     </>
   );
 }

@@ -28,13 +28,12 @@ import "./App.css";
 
 function App() {
   const dispatch = useDispatch();
-  const { initialized, user } = useSelector((state) => state.auth);
+  const user = useSelector((state) => state.auth.user);
 
   useEffect(() => {
     dispatch(getMe());
   }, [dispatch]);
 
-  if (!initialized) return <Loader text="NewTube AI yuklanmoqda..." />;
 
   return (
     <Suspense fallback={<Loader text="Sahifa yuklanmoqda..." />}>

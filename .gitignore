@@ -1,0 +1,35 @@
+# Environment variables
+.env
+.env.*
+!.env.example
+
+# Dependencies
+node_modules/
+
+# Build files
+dist/
+build/
+.vite/
+
+# Logs
+*.log
+logs/
+
+# Runtime uploads
+uploads/
+
+# Secret files
+*.pem
+*.key
+*.p12
+
+# IDE
+.vscode/
+.idea/
+
+# Operating system
+.DS_Store
+Thumbs.db
+
+# Testing
+coverage/

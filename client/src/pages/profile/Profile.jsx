@@ -2,7 +2,7 @@ import { useRef, useState } from "react";
 import { ImagePlus } from "lucide-react";
 import { useDispatch, useSelector } from "react-redux";
 import api from "../../api/api";
-import { getMe } from "../../redux/slices/authSlice";
+import { updateSessionUser } from "../../redux/slices/authSlice";
 
 const MAX_IMAGE_SIZE = 350 * 1024;
 const MAX_FILE_SIZE = 8 * 1024 * 1024;
@@ -76,8 +76,9 @@ export default function Profile() {
     setMessage("");
     setSaving(true);
     try {
-      await api.put("/auth/profile", form);
-      await dispatch(getMe());
+      const { data } = await api.put("/auth/profile", form);
+      dispatch(updateSessionUser(data.user));
+      setForm({ name: data.user.name, avatar: data.user.avatar || "" });
       setMessage("Profil saqlandi");
     } catch (e2) {
       setMessage(e2.response?.data?.message || "Saqlab bo'lmadi");
@@ -110,8 +111,8 @@ export default function Profile() {
             <small className="muted">JPG, PNG yoki WebP; 8 MB gacha</small>
           </div>
         </div>
-        <label>Ism yoki taxallus</label>
-        <input value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} minLength={2} maxLength={50} required />
+        <label htmlFor="profile-name">Ism yoki taxallus</label>
+        <input id="profile-name" value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} minLength={2} maxLength={50} required />
         <label htmlFor="profile-avatar-url">Yoki rasm havolasi</label>
         <input id="profile-avatar-url" type="url" value={form.avatar.startsWith("data:") ? "" : form.avatar} onChange={(e) => setForm({ ...form, avatar: e.target.value })} placeholder="https://..." />
         <p><b>Email:</b> {user?.email}</p>

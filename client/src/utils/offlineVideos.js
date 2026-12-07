@@ -1,3 +1,5 @@
+import { API_BASE_URL } from "../api/api";
+
 const DB_NAME = "newtube-offline-videos";
 const STORE_NAME = "videos";
 const DB_VERSION = 1;
@@ -39,9 +41,7 @@ const resolveAllowedUrl = (video) => {
   }
 
   const url = new URL(video.offlineDownloadUrl, window.location.origin);
-  const apiOrigin = new URL(
-    import.meta.env.VITE_API_URL || `${window.location.protocol}//${window.location.hostname}:5000/api`
-  ).origin;
+  const apiOrigin = new URL(API_BASE_URL, window.location.origin).origin;
   if (url.protocol !== "https:" && url.protocol !== "http:") {
     throw new Error("Video manzili yaroqsiz.");
   }
