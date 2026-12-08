@@ -1,5 +1,8 @@
 const assert = require("node:assert/strict");
 const { once } = require("node:events");
+const { spawn } = require("node:child_process");
+const path = require("node:path");
+const { tmpdir } = require("node:os");
 const { randomUUID, randomBytes, createHash } = require("node:crypto");
 const { test } = require("node:test");
 const mongoose = require("mongoose");
@@ -109,4 +112,44 @@ test("real local MongoDB authentication and AI conversation ownership", { skip: 
   assert.equal(pageTwo.nextCursor, null);
   const ids = [...pageOne.conversations, ...pageTwo.conversations].map(({ id }) => id);
   assert.equal(new Set(ids).size, 23);
+
+  const runAdmin = async ({ reset = false, expectedDatabase = dbName, email = adminEmail } = {}) => {
+    const script = path.resolve(__dirname, "../scripts/manageAdmin.js");
+    const child = spawn(process.execPath, [script, ...(reset ? ["--reset"] : [])], {
+      cwd: tmpdir(),
+      windowsHide: true,
+      env: {
+        SystemRoot: process.env.SystemRoot,
+        MONGO_URI: "mongodb://127.0.0.1:27017/" + dbName,
+        MONGO_DB_NAME: expectedDatabase,
+        ADMIN_EMAIL: email,
+        ADMIN_PASSWORD: "Other-Test-99!"
+      }
+    });
+    let stdout = "", stderr = "";
+    child.stdout.on("data", (chunk) => { stdout += chunk; });
+    child.stderr.on("data", (chunk) => { stderr += chunk; });
+    child.stdin.end(reset ? newPassword : "");
+    const [code] = await once(child, "close");
+    for (const privateValue of [email, newPassword, "Other-Test-99!"]) {
+      assert.ok(!(stdout + stderr).includes(privateValue));
+    }
+    return { code, output: JSON.parse((stdout || stderr).trim()) };
+  };
+  const report = await runAdmin();
+  assert.equal(report.code, 0);
+  assert.equal(report.output.password, "does_not_match");
+  const wrongDatabase = await runAdmin({ reset: true, expectedDatabase: "another_database" });
+  assert.equal(wrongDatabase.code, 1);
+  assert.equal(wrongDatabase.output.reason, "mongodb_database_name_does_not_match");
+  const nonAdmin = await runAdmin({ reset: true, email: secondEmail });
+  assert.equal(nonAdmin.code, 1);
+  assert.equal(nonAdmin.output.reason, "account_is_not_admin");
+  const rotated = await runAdmin({ reset: true });
+  assert.equal(rotated.code, 0);
+  assert.equal(rotated.output.event, "admin_password_reset_completed");
+  assert.equal((await send("/admin/stats", "GET", undefined, adminCookie)).status, 401);
+  assert.equal((await send("/auth/login", "POST", { email: adminEmail, password: oldPassword })).status, 401);
+  const rotatedCookie = await login(adminEmail, newPassword);
+  assert.equal((await send("/admin/stats", "GET", undefined, rotatedCookie)).status, 200);
 });

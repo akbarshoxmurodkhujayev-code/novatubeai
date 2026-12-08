@@ -1,12 +1,12 @@
 const bcrypt = require("bcryptjs");
 const User = require("../models/User");
-const { isValidEmail, passwordValidationIssue } = require("../utils/authValidation");
+const { isValidEmail, normalizeEmail, passwordValidationIssue } = require("../utils/authValidation");
 const { StartupError, runStartupStage } = require("./startupDiagnostics");
 
 const adminStage = "admin_configuration_validation";
 
 function readAdminSeedConfig() {
-  const email = (process.env.ADMIN_EMAIL || "").trim().toLowerCase();
+  const email = normalizeEmail(process.env.ADMIN_EMAIL);
   const password = process.env.ADMIN_PASSWORD;
   if (!email || !password) {
     return {
@@ -38,10 +38,16 @@ async function seedAdmin() {
     return;
   }
 
-  const findExisting = () => User.findOne({ email: config.email }).select("role").lean();
+  const findExisting = () => User.findOne({ email: config.email }).select("role +password").lean();
   const existing = await runStartupStage("admin_account_lookup", findExisting);
   if (existing) {
     const reason = existing.role === "admin" ? "admin_already_exists" : "email_already_belongs_to_non_admin";
+    if (existing.role === "admin") {
+      await runStartupStage("admin_password_check", async () => {
+        if (!existing.password) return "password_not_set";
+        return await bcrypt.compare(config.password, existing.password) ? "matches" : "does_not_match";
+      }, (outcome) => ({ outcome }));
+    }
     await runStartupStage("admin_account_creation", () => "skipped", (outcome) => ({ outcome, reason }));
     return;
   }

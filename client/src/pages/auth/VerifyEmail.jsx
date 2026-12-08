@@ -11,6 +11,7 @@ function VerifyEmail() {
   const dispatch = useDispatch();
   const [status, setStatus] = useState("loading");
   const [message, setMessage] = useState("");
+  const [hasSession, setHasSession] = useState(false);
   const started = useRef(false);
   const token = searchParams.get("token") || "";
 
@@ -20,7 +21,8 @@ function VerifyEmail() {
     if (!token) return;
     api.post("/auth/verify-email", { token })
       .then(async ({ data }) => {
-        await dispatch(getMe({ refresh: true }));
+        const result = await dispatch(getMe({ refresh: true }));
+        setHasSession(getMe.fulfilled.match(result) && result.payload?.id === data.user?.id);
         setMessage(data.message);
         setStatus("success");
       })
@@ -42,7 +44,9 @@ function VerifyEmail() {
             <motion.div className="welcome-icon" initial={{ scale: 0.4, rotate: -25 }} animate={{ scale: 1, rotate: 0 }} transition={{ type: "spring", stiffness: 220, damping: 12 }}><CheckCircle2 size={54} /></motion.div>
             <h2>Xush kelibsiz!</h2>
             <p>{displayMessage}. Hisobingiz tasdiqlandi.</p>
-            <Link className="auth-submit auth-submit-link" to="/">NewTube'ga o'tish</Link>
+            <Link className="auth-submit auth-submit-link" to={hasSession ? "/" : "/login"}>
+              {hasSession ? "NewTube’ga o‘tish" : "Kirish sahifasiga o‘tish"}
+            </Link>
           </>
         )}
         {displayStatus === "error" && (

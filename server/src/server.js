@@ -34,7 +34,7 @@ async function startServer() {
   const mongoose = require("mongoose");
   const { connectDB } = require("./config/db");
 
-  await runStartupStage("mongodb_connection", connectDB);
+  await runStartupStage("mongodb_connection", connectDB, (details) => details);
   const seedAdmin = await runStartupStage("mongodb_user_collection_permissions", async () => {
     const admin = require("./config/seedAdmin");
     await admin.checkUserCollection();

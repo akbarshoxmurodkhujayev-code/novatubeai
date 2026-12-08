@@ -55,8 +55,6 @@ function Login() {
     const result = await dispatch(loginUser(form));
     if (loginUser.fulfilled.match(result)) {
       navigate("/");
-    } else if (String(result.payload || "").includes("tasdiqlang")) {
-      navigate(`/register?email=${encodeURIComponent(form.email)}`);
     }
   };
 
@@ -90,7 +88,7 @@ function Login() {
             {loading ? "Kirilmoqda..." : "Kirish"}
           </button>
         </form>
-        <p className="auth-switch">Hisobingiz yo'qmi? <Link to="/register">Ro'yxatdan o'tish</Link></p>
+        <p className="auth-switch">Hisobingiz yo'qmi? <Link to={form.email ? `/register?email=${encodeURIComponent(form.email)}` : "/register"}>Ro'yxatdan o'tish</Link></p>
       </section>
     </main>
   );

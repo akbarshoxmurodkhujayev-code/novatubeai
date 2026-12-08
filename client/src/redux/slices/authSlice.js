@@ -20,7 +20,11 @@ export const loginUser = createAsyncThunk(
   async (credentials, { rejectWithValue }) => {
     try {
       const { data } = await api.post("/auth/login", credentials);
-      return data.user;
+      const session = await api.get("/auth/me");
+      if (!data.user?.id || session.data.user?.id !== data.user.id) {
+        return rejectWithValue("Sessiya ochilmadi. Brauzer cookie sozlamalarini tekshiring.");
+      }
+      return session.data.user;
     } catch (error) {
       return rejectWithValue(
         error.response?.data?.message || "Login xatosi"

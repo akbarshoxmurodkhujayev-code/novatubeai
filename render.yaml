@@ -19,6 +19,13 @@ services:
         sync: false
       - key: CLIENT_URL
         sync: false
+      # Netlify and Render use different site domains. The backend also sets Partitioned.
+      - key: SESSION_COOKIE_SAME_SITE
+        value: none
+      - key: BREVO_API_KEY
+        sync: false
+      - key: EMAIL_FROM
+        sync: false
       # Set the verified number of trusted proxy hops (0–3).
       - key: TRUST_PROXY_HOPS
         sync: false

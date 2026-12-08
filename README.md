@@ -8,11 +8,11 @@ Client: React + Vite + Redux Toolkit. Server: Express + MongoDB + JWT (cookie).
 - `YOUTUBE_API_KEY` — Google Cloud Console > YouTube Data API v3 ni yoqing > Credentials > API key
 - AI kaliti: `OPENROUTER_API_KEY` (openrouter.ai) yoki `ANTHROPIC_API_KEY` (bittasi yetadi)
 - OpenRouter odatda bepul modellar routeridan foydalanadi; pullik model kerak bo'lsa `OPENROUTER_MODEL` ni sozlang. Bepul router ham provayderning tezlik/so'rov limitlariga bog'liq.
-- Email tasdiqlash va parolni tiklash havolalari uchun `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASS` va provayderda tasdiqlangan `EMAIL_FROM` qiymatini kiriting. Havolalar bir martalik va 30 daqiqa amal qiladi.
+- Email tasdiqlash, tasdiqlash havolasini qayta yuborish va parolni tiklash uchun `BREVO_API_KEY` hamda Brevo’dagi tasdiqlangan `EMAIL_FROM` ni backendga sozlang. Havolalar bir martalik va 30 daqiqa amal qiladi.
 - Google orqali kirish uchun Google Cloud Console'da OAuth Web client yarating. Client ID'ni `server/.env` dagi `GOOGLE_CLIENT_ID` va `client/.env` dagi `VITE_GOOGLE_CLIENT_ID` ga kiriting; frontend originini OAuth client'ning authorized JavaScript origins qismiga qo'shing.
 - Backendda frontend originini `CLIENT_URL` sifatida belgilang. Bu emaildagi tasdiqlash va parol tiklash havolalarini yaratadi.
 - Yangi admin hisobi uchun `ADMIN_EMAIL` va `ADMIN_PASSWORD` birga beriladi. Parol oddiy andozalardan xoli, kamida 8 belgi va ko‘pi bilan 72 UTF-8 bayt bo‘lsin. Harf, raqam hamda katta harf yoki maxsus belgi ishlating. `ADMIN_NAME` ixtiyoriy, uzunligi 2–50 belgi. Mavjud hisobning roli va paroli avtomatik o‘zgartirilmaydi.
-- SMTP sozlamasini maxfiy qiymatlarni chiqarmasdan tekshirish: `cd server` va `npm run verify:smtp`. Brevo 535 qaytarsa, `SMTP_USER` Brevo SMTP login bo'lishi, `SMTP_PASS` esa SMTP key bo'lishi kerak (Brevo web API key emas); `.env` ni yangilab backendni qayta ishga tushiring.
+- Brevo’dagi faol yuboruvchini xat jo‘natmasdan tekshirish uchun `server` katalogida `npm run verify:email` ni ishlating. Bu tekshiruv API kaliti va yuboruvchini tekshiradi. Xatning manzilga yetib borishini Transactional Email loglaridan tekshiring.
 Kalitlar faqat serverda turadi, brauzerga chiqmaydi.
 
 ## Ishga tushirish
@@ -47,11 +47,31 @@ YouTube qidiruvi alohida kunlik kvotaga ega. Server qidiruv natijalarini 10 daqi
 
 `render.yaml` Node 24, `server` root katalogi, `npm ci --omit=dev`, `npm start` va `/api/health/ready` tekshiruvini belgilaydi. Mavjud xizmat uchun shu qiymatlarni dashboardda moslang. `MONGO_URI`, kamida 32 baytli tasodifiy `JWT_SECRET`, `CLIENT_URL` va ishlatiladigan integratsiya kalitlarini xavfsiz muhit o‘zgaruvchilari sifatida kiriting. `CLIENT_URL` bir nechta originni vergul bilan qabul qiladi. Birinchi origin email havolalari uchun ishlatiladi. `GET /api/health/live` jarayonni, `GET /api/health/ready` esa MongoDB ulanishi va shutdown holatini tekshiradi.
 
-Brauzer sessiyasi uchun frontend va API’ni bitta saytning HTTPS subdomenlarida joylashtiring, masalan `app.example.com` va `api.example.com`. Netlify va Render alohida sayt domenlarida qolsa, backendda `SESSION_COOKIE_SAME_SITE=none` kerak. Brauzer third-party cookie’larni bloklasa, bu konfiguratsiyada sessiya ishlamasligi mumkin. `TRUST_PROXY_HOPS` qiymatini Render va har qanday oraliq reverse proxy zanjirida staging trafik bilan tekshiring. `0` qiymati forwarded IP manzilini o‘qimaydi. Rate limitlar hozir har bir jarayon xotirasida ishlaydi.
+Brauzer sessiyasi uchun frontend va API’ni bitta saytning HTTPS subdomenlarida joylashtiring, masalan `app.example.com` va `api.example.com`. Netlify va Render alohida sayt domenlarida qolsa, backendda `SESSION_COOKIE_SAME_SITE=none` kerak. Ushbu rejim `Secure`, `HttpOnly` va `Partitioned` cookie yuboradi. Login `/api/auth/me` orqali sessiyani tasdiqlaydi. Brauzer partitioned cookie’ni qabul qilmasa, bitta sayt ostidagi HTTPS subdomenlardan foydalaning. `TRUST_PROXY_HOPS` qiymatini Render va har qanday oraliq reverse proxy zanjirida staging trafik bilan tekshiring. `0` qiymati forwarded IP manzilini o‘qimaydi. Rate limitlar hozir har bir jarayon xotirasida ishlaydi.
 
 Avatar uchun `PUBLIC_API_ORIGIN` tashqi HTTPS originini belgilaydi. Render o‘zi e’lon qiladigan origin ishlatilsa `RENDER_EXTERNAL_URL` ham qo‘llanadi. Persist disk mavjud bo‘lsa, `AVATAR_UPLOAD_DIR` ni disk ichidagi yoziladigan papkaga sozlang va eski fayllarni o‘sha joyga ko‘chiring. Lokal ishlashda mavjud uploads papkasi ishlatiladi. Render diskisiz restart yoki deploydan keyin yuklangan fayllar saqlanishi kafolatlanmaydi.
 
 OpenRouter chat javoblarini oqimda yuboradi. Anthropic bilan ayni chat javobi tayyor bo‘lganida yuboriladi. Provayder yoki proksi uzilgan so‘rovni qancha tez bekor qilishi foydalanilayotgan integratsiyaga bog‘liq.
+
+### Render’da email
+
+Render xizmatining **Environment** bo‘limida `BREVO_API_KEY` uchun Brevo API kalitini va `EMAIL_FROM` uchun o‘sha Brevo hisobidagi tasdiqlangan yuboruvchini kiriting. `EMAIL_FROM` oddiy email yoki `NewTube AI <sender@example.com>` shaklida bo‘lishi mumkin. `CLIENT_URL` ro‘yxatining birinchi qiymati production frontendining HTTPS origini bo‘lsin, masalan `https://novatubeai.netlify.app`. Ilova xatlarni Brevo Transactional API’ga HTTPS orqali yuboradi va javob uchun 15 soniya kutadi. Avvalgi `SMTP_*` qiymatlari ishlatilmaydi.
+
+Brevo `429` qaytarsa, server provayder ko‘rsatgan muddatga yangi yuborish so‘rovlarini to‘xtatadi. Ro‘yxatdan o‘tish va takroriy tasdiqlashda frontendga `Retry-After` qaytariladi. Parol tiklash javobi hisob borligini oshkor qilmaslik uchun umumiy shaklda qoladi. `email_delivery_failed` logida oqim nomi, so‘rov ID’si va tasniflangan sabab chiqadi.
+
+### Admin hisobini tekshirish va parolini tiklash
+
+`ADMIN_PASSWORD` yangi admin yaratish uchun ishlatiladi. Mavjud adminning paroli restart orqali o‘zgarmaydi. `server` katalogida `npm run admin:check` orqali `ADMIN_EMAIL` uchun hisob holatini va mavjud hash sozlangan parolga mosligini maxfiy qiymatlarni ko‘rsatmasdan tekshiring. MongoDB’dagi odatiy hisob avtomatik admin qilinmaydi.
+
+Email tiklash ishlasa, mavjud admin ham saytning parol tiklash oqimidan foydalanadi. Vakolatli operator CLI orqali almashtirishi kerak bo‘lsa, to‘g‘ri `MONGO_URI`, `MONGO_DB_NAME` va `ADMIN_EMAIL` ni operator muhitiga sozlang. `MONGO_DB_NAME` URI orqali tanlangan baza bilan aynan mos bo‘lishi shart. Yangi parolni argument yoki buyruq tarixiga yozmasdan, yopiq stdin orqali bering. Masalan, Bash’da:
+
+```bash
+read -rs admin_password
+printf '%s' "$admin_password" | npm run admin:reset
+unset admin_password
+```
+
+Bu buyruq faqat mavjud, faol va emaili tasdiqlangan admin parolini o‘zgartiradi. Oldingi sessiyalar va tiklash tokeni bekor qilinadi.
 
 ### Render startup loglari
 

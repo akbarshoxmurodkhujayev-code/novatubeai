@@ -1,16 +1,51 @@
 
 const User = require("../models/User");
 const bcrypt = require("bcryptjs");
+const mongoose = require("mongoose");
 const jwt = require("jsonwebtoken");
 const crypto = require("crypto");
 const { production, httpOrigin, setSession, clearSession } = require("../config/http");
 const { AVATAR_PATH, avatarImage, writeAvatar, removeOwnedAvatar } = require("../services/avatarStorage");
 const { OAuth2Client } = require("google-auth-library");
-const { sendVerificationLink, sendPasswordResetLink } = require("../services/mailService");
-const { normalizeUsername, isValidEmail, validatePassword } = require("../utils/authValidation");
+const { sendVerificationLink, sendPasswordResetLink, EmailDeliveryError, emailFailureDetails } = require("../services/mailService");
+const { normalizeUsername, normalizeEmail, isValidEmail, validatePassword } = require("../utils/authValidation");
 
 const emailErrorMessage = () => "Email yuborilmadi. Keyinroq qayta urinib ko‘ring.";
 const googleClient = new OAuth2Client();
+// A fixed non-account hash keeps password checks comparable for missing accounts.
+const NO_ACCOUNT_HASH = bcrypt.hashSync("no-account-password-check", 12);
+const LOGIN_FAILURE = "Email yoki parol noto‘g‘ri yoki hisobga hozir kirib bo‘lmaydi.";
+
+function loginDiagnostic(req, reason, failure = false) {
+  console[failure ? "error" : "info"](JSON.stringify({
+    event: failure ? "auth_login_failed" : "auth_login_denied", requestId: req.id, reason
+  }));
+}
+
+function logDeliveryFailure(req, flow, error) {
+  console.warn(JSON.stringify({
+    event: "email_delivery_failed", provider: "brevo", flow, requestId: req.id,
+    ...emailFailureDetails(error)
+  }));
+}
+
+async function handleVerificationDeliveryFailure(req, res, flow, userId, hash, error) {
+  logDeliveryFailure(req, flow, error);
+  if (error instanceof EmailDeliveryError && !error.deliveryUncertain) {
+    await User.updateOne({ _id: userId, emailVerificationToken: hash }, {
+      $unset: { emailVerificationToken: "", emailVerificationExpires: "", verificationResendAvailableAt: "" }
+    });
+  }
+  const { retryAfterSeconds } = emailFailureDetails(error);
+  if (retryAfterSeconds) {
+    return res.set("Retry-After", String(retryAfterSeconds)).status(429).json({
+      success: false,
+      message: "Email yuborish vaqtincha cheklangan. Birozdan keyin qayta urinib ko‘ring.",
+      retryAfterSeconds
+    });
+  }
+  return res.status(503).json({ success: false, message: emailErrorMessage() });
+}
 
 const generateToken = (user) => {
   if (!process.env.JWT_SECRET) {
@@ -58,7 +93,7 @@ exports.usernameAvailability = async (req, res) => {
     return res.status(200).json({ success: true, available: false, message: "Ism 2-50 belgi orasida bo'lsin" });
   }
   const username = normalizeUsername(name);
-  const email = String(req.body.email || "").trim().toLowerCase();
+  const email = normalizeEmail(req.body.email);
   const owner = await User.findOne({ username }).select("email");
   const available = !owner || (isValidEmail(email) && owner.email === email);
   return res.json({ success: true, available, username });
@@ -67,7 +102,7 @@ exports.usernameAvailability = async (req, res) => {
 exports.register = async (req, res) => {
   try {
     const name = String(req.body.name || "").trim();
-    const email = String(req.body.email || "").trim().toLowerCase();
+    const email = normalizeEmail(req.body.email);
     const password = String(req.body.password || "");
     const passwordConfirm = String(req.body.passwordConfirm || req.body.confirmPassword || "");
 
@@ -96,7 +131,7 @@ exports.register = async (req, res) => {
       });
     }
 
-    const existingUser = await User.findOne({ email }).select("+verificationResendAvailableAt");
+    const existingUser = await User.findOne({ email }).select("+password +verificationResendAvailableAt");
 
     if (existingUser?.isEmailVerified) {
       return res.status(409).json({
@@ -113,13 +148,20 @@ exports.register = async (req, res) => {
       });
     }
 
+    if (existingUser && (!existingUser.password || !await bcrypt.compare(password, existingUser.password))) {
+      return res.status(409).json({
+        success: false,
+        message: "Tugallanmagan ro‘yxatdan o‘tish mavjud. Avvalgi parol bilan qayta urinib ko‘ring."
+      });
+    }
+
     const username = normalizeUsername(name);
     const usernameOwner = await User.findOne({ username });
     if (usernameOwner && String(usernameOwner._id) !== String(existingUser?._id)) {
       return res.status(409).json({ success: false, message: "Bu taxallus band. Boshqasini tanlang." });
     }
 
-    const hashedPassword = await bcrypt.hash(password, 12);
+    const hashedPassword = existingUser?.password || await bcrypt.hash(password, 12);
     const { token, hash } = createActionToken();
     const now = new Date();
     const registration = {
@@ -129,7 +171,7 @@ exports.register = async (req, res) => {
     };
     const user = existingUser
       ? await User.findOneAndUpdate({
-        _id: existingUser._id, isEmailVerified: false,
+        _id: existingUser._id, isEmailVerified: false, password: existingUser.password,
         $or: [{ verificationResendAvailableAt: null }, { verificationResendAvailableAt: { $lte: now } }]
       }, { $set: registration }, { returnDocument: "after", runValidators: true })
       : await User.create({ ...registration, email, isEmailVerified: false });
@@ -140,11 +182,7 @@ exports.register = async (req, res) => {
     try {
       await sendVerificationLink({ email, name, token });
     } catch (error) {
-      console.error(JSON.stringify({ event: "auth_error", action: "Tasdiqlash havolasi yuborilmadi", requestId: req.id, code: Number(error.responseCode || error.code) || undefined }));
-      await User.updateOne({ _id: user._id, emailVerificationToken: hash }, {
-        $unset: { emailVerificationToken: "", emailVerificationExpires: "", verificationResendAvailableAt: "" }
-      });
-      return res.status(503).json({ success: false, message: emailErrorMessage() });
+      return await handleVerificationDeliveryFailure(req, res, "registration", user._id, hash, error);
     }
 
     return res.status(201).json({
@@ -180,7 +218,7 @@ exports.register = async (req, res) => {
 
 exports.login = async (req, res) => {
   try {
-    const email = String(req.body.email || "").trim().toLowerCase();
+    const email = normalizeEmail(req.body.email);
     const password = String(req.body.password || "");
 
     if (!email || !password) {
@@ -192,41 +230,24 @@ exports.login = async (req, res) => {
 
     const user = await User.findOne({ email }).select("+password +authVersion");
 
-    if (!user || !user.password) {
-      return res.status(401).json({
-        success: false,
-        message: "Email yoki parol noto'g'ri"
-      });
+    const matches = await bcrypt.compare(password, user?.password || NO_ACCOUNT_HASH);
+    const denialReason = !user ? "account_missing"
+      : !user.password ? "password_not_set"
+        : !matches ? "invalid_password"
+          : !user.isEmailVerified ? "email_unverified"
+            : !user.isActive ? "account_inactive" : null;
+    if (denialReason) {
+      loginDiagnostic(req, denialReason);
+      return res.status(401).json({ success: false, message: LOGIN_FAILURE });
     }
 
-    const isPasswordCorrect = await bcrypt.compare(
-      password,
-      user.password
-    );
-
-    if (!isPasswordCorrect) {
-      return res.status(401).json({
-        success: false,
-        message: "Email yoki parol noto'g'ri"
-      });
+    const updated = await User.updateOne({
+      _id: user._id, password: user.password, isActive: true, isEmailVerified: true
+    }, { $set: { lastLogin: new Date() } });
+    if (updated.matchedCount !== 1) {
+      loginDiagnostic(req, "account_changed");
+      return res.status(401).json({ success: false, message: LOGIN_FAILURE });
     }
-
-    if (!user.isEmailVerified) {
-      return res.status(403).json({
-        success: false,
-        message: "Avval emailingizga yuborilgan havola orqali tasdiqlang"
-      });
-    }
-
-    if (!user.isActive) {
-      return res.status(403).json({
-        success: false,
-        message: "Hisobingiz vaqtincha bloklangan"
-      });
-    }
-
-    user.lastLogin = new Date();
-    await user.save();
 
     const token = generateToken(user);
 
@@ -239,7 +260,8 @@ exports.login = async (req, res) => {
     });
 
   } catch (error) {
-    console.error(JSON.stringify({ event: "auth_error", action: "Login xatosi", requestId: req.id, code: Number(error.responseCode || error.code) || undefined }));
+    const databaseError = error instanceof mongoose.Error || error?.name?.startsWith("Mongo");
+    loginDiagnostic(req, databaseError ? "database_error" : "internal_error", true);
 
     return res.status(500).json({
       success: false,
@@ -298,7 +320,7 @@ exports.updateProfile = async (req, res) => {
 
 exports.resendVerification = async (req, res) => {
   try {
-    const email = String(req.body.email || "").trim().toLowerCase();
+    const email = normalizeEmail(req.body.email);
     if (!isValidEmail(email)) {
       return res.status(400).json({ success: false, message: "Email manzilini kiriting" });
     }
@@ -334,14 +356,7 @@ exports.resendVerification = async (req, res) => {
     try {
       await sendVerificationLink({ email, name: user.name, token });
     } catch (error) {
-      console.error(JSON.stringify({ event: "auth_error", action: "Tasdiqlash havolasi qayta yuborilmadi", requestId: req.id, code: Number(error.responseCode || error.code) || undefined }));
-      await User.updateOne({ _id: user._id, emailVerificationToken: hash }, {
-        $unset: { emailVerificationToken: "", emailVerificationExpires: "", verificationResendAvailableAt: "" }
-      });
-      return res.status(503).json({
-        success: false,
-        message: emailErrorMessage()
-      });
+      return await handleVerificationDeliveryFailure(req, res, "verification_resend", user._id, hash, error);
     }
 
     return res.status(200).json({
@@ -416,7 +431,7 @@ exports.googleLogin = async (req, res) => {
   }
 
   try {
-    const email = payload.email.trim().toLowerCase();
+    const email = normalizeEmail(payload.email);
     let user = await User.findOne({ googleId: payload.sub }).select("+googleId +authVersion +password");
     if (!user) {
       user = await User.findOne({ email }).select("+googleId +authVersion +password");
@@ -463,7 +478,7 @@ exports.googleLogin = async (req, res) => {
 };
 
 exports.forgotPassword = async (req, res) => {
-  const email = String(req.body.email || "").trim().toLowerCase();
+  const email = normalizeEmail(req.body.email);
   if (!isValidEmail(email)) return res.status(400).json({ success: false, message: "Email manzili noto'g'ri" });
   const genericMessage = "Agar ushbu email hisobga tegishli bo'lsa, parolni tiklash havolasi yuboriladi.";
   try {
@@ -478,11 +493,16 @@ exports.forgotPassword = async (req, res) => {
     try {
       await sendPasswordResetLink({ email, name: user.name, token });
     } catch (error) {
-      await User.updateOne({ _id: user._id, passwordResetToken: hash }, {
-        $unset: { passwordResetToken: "", passwordResetExpires: "" }
-      });
-      console.error(JSON.stringify({ event: "auth_error", action: "Parol tiklash havolasi yuborilmadi", requestId: req.id, code: Number(error.responseCode || error.code) || undefined }));
-      return res.status(503).json({ success: false, message: emailErrorMessage() });
+      logDeliveryFailure(req, "password_recovery", error);
+      if (error instanceof EmailDeliveryError && !error.deliveryUncertain) {
+        try {
+          await User.updateOne({ _id: user._id, passwordResetToken: hash }, {
+            $unset: { passwordResetToken: "", passwordResetExpires: "" }
+          });
+        } catch {
+          console.error(JSON.stringify({ event: "email_token_cleanup_failed", flow: "password_recovery", requestId: req.id }));
+        }
+      }
     }
     return res.json({ success: true, message: genericMessage });
   } catch (error) {

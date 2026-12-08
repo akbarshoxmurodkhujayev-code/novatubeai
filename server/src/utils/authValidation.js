@@ -9,6 +9,8 @@ const normalizeUsername = (name) => {
   return username || "user";
 };
 
+const normalizeEmail = (value) => String(value || "").trim().toLowerCase();
+
 const isValidEmail = (email) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(String(email || ""));
 
 const passwordValidationIssue = (password) => {
@@ -34,4 +36,4 @@ const passwordMessages = {
 
 const validatePassword = (password) => passwordMessages[passwordValidationIssue(password)] || "";
 
-module.exports = { normalizeUsername, isValidEmail, passwordValidationIssue, validatePassword };
+module.exports = { normalizeUsername, normalizeEmail, isValidEmail, passwordValidationIssue, validatePassword };
