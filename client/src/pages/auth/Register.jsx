@@ -39,7 +39,7 @@ function Register() {
       await api.post("/auth/google", { credential });
       const result = await dispatch(getMe({ refresh: true }));
       if (!getMe.fulfilled.match(result) || !result.payload) {
-        setToast("Sessiya ochilmadi. Brauzer cookie sozlamalarini tekshiring.");
+        setToast("Sessiya saqlanmadi. Sahifani yangilab, qayta kiring.");
         return;
       }
       navigate("/");

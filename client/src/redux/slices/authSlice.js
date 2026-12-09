@@ -3,16 +3,22 @@ import { createSlice, createAsyncThunk } from "@reduxjs/toolkit";
 import api from "../../api/api";
 import { authRequestMessage } from "../../components/auth/authFormValidation";
 
-const sessionFailure = "Sessiya ochilmadi. Brauzer cookie sozlamalarini tekshiring.";
+const sessionFailure = "Kirish tasdiqlandi, ammo sessiya saqlanmadi. Sahifani yangilab, qayta kiring.";
+const invalidSessionResponse = "Kirish xizmati kutilmagan javob qaytardi. Birozdan keyin qayta urinib ko‘ring.";
+
+async function fetchSession(options) {
+  const { data } = await api.get("/auth/me", options);
+  if (data?.success !== true || !Object.hasOwn(data, "user")) throw new Error(invalidSessionResponse);
+  return data.user;
+}
 
 export const getMe = createAsyncThunk(
   "auth/getMe",
   async (_, { rejectWithValue, signal }) => {
     try {
-      const { data } = await api.get("/auth/me", { signal });
-      return data.user;
+      return await fetchSession({ signal });
     } catch (error) {
-      return rejectWithValue(error.response?.data?.message);
+      return rejectWithValue(authRequestMessage(error, invalidSessionResponse));
     }
   },
   { condition: (options, { getState }) => options?.refresh || getState().auth.sessionStatus !== "pending" }
@@ -29,14 +35,14 @@ export const loginUser = createAsyncThunk(
       return rejectWithValue(authRequestMessage(error, "Kirish so‘rovi bajarilmadi. Qayta urinib ko‘ring."));
     }
 
-    if (!userId) return rejectWithValue(sessionFailure);
+    if (!userId) return rejectWithValue(invalidSessionResponse);
     try {
-      const { data } = await api.get("/auth/me");
-      if (data.user?.id !== userId) return rejectWithValue(sessionFailure);
-      return data.user;
+      const user = await fetchSession();
+      if (user?.id !== userId) return rejectWithValue(sessionFailure);
+      return user;
     } catch (error) {
       if (error.response?.status === 401) return rejectWithValue(sessionFailure);
-      return rejectWithValue(authRequestMessage(error, "Sessiyani tekshirib bo‘lmadi. Qayta urinib ko‘ring."));
+      return rejectWithValue(authRequestMessage(error, invalidSessionResponse));
     }
   }
 );
@@ -45,7 +51,8 @@ export const logoutUser = createAsyncThunk(
   "auth/logout",
   async (_, { rejectWithValue }) => {
     try {
-      await api.post("/auth/logout");
+      const { data } = await api.post("/auth/logout");
+      if (data?.success !== true) return rejectWithValue(invalidSessionResponse);
       return true;
     } catch {
       return rejectWithValue("Chiqishda xatolik");

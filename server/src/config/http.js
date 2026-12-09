@@ -1,7 +1,7 @@
 const { StartupError } = require("./startupDiagnostics");
 
 const production = process.env.NODE_ENV === "production";
-const SESSION_COOKIE = "novatube_token";
+const SESSION_COOKIE = production ? "__Host-novatube_token" : "novatube_token";
 const SESSION_AGE_MS = 7 * 24 * 60 * 60 * 1000;
 
 function httpOrigin(value) {
@@ -31,20 +31,15 @@ function trustProxyHops() {
 }
 
 function cookieOptions() {
-  const sameSite = production && process.env.SESSION_COOKIE_SAME_SITE === "none" ? "none" : "lax";
-  return { httpOnly: true, secure: production, sameSite, partitioned: sameSite === "none", path: "/" };
+  return { httpOnly: true, secure: production, sameSite: "lax", path: "/" };
 }
 
 function setSession(res, token) {
-  const options = cookieOptions();
-  if (options.partitioned) res.clearCookie(SESSION_COOKIE, { ...options, partitioned: false });
-  res.cookie(SESSION_COOKIE, token, { ...options, maxAge: SESSION_AGE_MS });
+  res.cookie(SESSION_COOKIE, token, { ...cookieOptions(), maxAge: SESSION_AGE_MS });
 }
 
 function clearSession(res) {
-  const options = cookieOptions();
-  res.clearCookie(SESSION_COOKIE, options);
-  if (production) res.clearCookie(SESSION_COOKIE, { ...options, sameSite: "none", partitioned: !options.partitioned });
+  res.clearCookie(SESSION_COOKIE, cookieOptions());
 }
 
 module.exports = { production, SESSION_COOKIE, httpOrigin, isAllowedOrigin, trustProxyHops, hasClientOrigin: () => allowedOrigins.size > 0, setSession, clearSession };

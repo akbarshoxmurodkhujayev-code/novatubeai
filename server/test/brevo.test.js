@@ -1,5 +1,6 @@
 const assert = require("node:assert/strict");
 const { once } = require("node:events");
+const { createServer, request } = require("node:http");
 const { createHash, randomBytes, randomUUID } = require("node:crypto");
 const { test } = require("node:test");
 const mongoose = require("mongoose");
@@ -8,7 +9,6 @@ const ENDPOINT = "https://api.brevo.com/v3/smtp/email";
 const testKey = "mock-key-for-transport-tests";
 const senderEmail = "support@example.test";
 process.env.NODE_ENV = "production";
-process.env.SESSION_COOKIE_SAME_SITE = "none";
 process.env.BREVO_API_KEY = testKey;
 process.env.EMAIL_FROM = '"NewTube AI" <support@example.test>';
 process.env.CLIENT_URL = "https://frontend.example.test";
@@ -112,7 +112,7 @@ test("honors Brevo 429 without resending and allows requests after the cooldown"
   assert.equal(transport.mock.callCount(), 2);
 });
 
-test("auth email flows integrate with Brevo and local MongoDB", {
+test("auth flows through a local reverse proxy with mock Brevo and MongoDB", {
   skip: process.env.NOVATUBE_TEST_LOCAL_DB !== "1"
 }, async (t) => {
   const dbName = "novatube_mail_test_" + randomUUID().replaceAll("-", "");
@@ -151,7 +151,19 @@ test("auth email flows integrate with Brevo and local MongoDB", {
       headers: { "Retry-After": "12" }
     });
   });
-  const base = "http://127.0.0.1:" + server.address().port + "/api/auth";
+  const proxy = createServer((incoming, outgoing) => {
+    const upstream = request({ hostname: "127.0.0.1", port: server.address().port,
+      path: incoming.url, method: incoming.method, headers: incoming.headers }, (reply) => {
+      outgoing.writeHead(reply.statusCode, reply.headers);
+      reply.pipe(outgoing);
+    });
+    upstream.on("error", () => { outgoing.writeHead(502); outgoing.end(); });
+    incoming.pipe(upstream);
+  });
+  proxy.listen(0, "127.0.0.1");
+  await once(proxy, "listening");
+  t.after(() => { proxy.closeAllConnections(); return new Promise((resolve) => proxy.close(resolve)); });
+  const base = "http://127.0.0.1:" + proxy.address().port + "/api/auth";
   const post = (route, body) => fetch(base + route, {
     method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body)
   });
@@ -242,11 +254,63 @@ test("auth email flows integrate with Brevo and local MongoDB", {
   assert.equal(loggedIn.status, 200);
   assert.equal(loggedIn.headers.get("access-control-allow-origin"), process.env.CLIENT_URL);
   assert.equal(loggedIn.headers.get("access-control-allow-credentials"), "true");
-  const sessionCookie = loggedIn.headers.getSetCookie().find((cookie) => /^novatube_token=[^;]/.test(cookie));
-  for (const attribute of ["HttpOnly", "Secure", "Partitioned", "SameSite=None"]) assert.ok(sessionCookie.split("; ").includes(attribute));
-  assert.ok(!/; Domain=/i.test(sessionCookie));
-  const session = await fetch(base + "/me", { headers: { Cookie: sessionCookie.split(";")[0] } });
-  assert.equal((await session.json()).user.id, (await loggedIn.json()).user.id);
+  const sessionCookie = loggedIn.headers.getSetCookie().find((cookie) => /^__Host-novatube_token=[^;]/.test(cookie));
+  for (const attribute of ["Path=/", "HttpOnly", "Secure", "SameSite=Lax"]) assert.ok(sessionCookie.split("; ").includes(attribute));
+  assert.ok(!/; (?:Domain=|Partitioned)/i.test(sessionCookie));
+  const cookieHeader = sessionCookie.split(";")[0];
+  const userId = (await loggedIn.json()).user.id;
+  for (let reload = 0; reload < 2; reload++) {
+    const session = await fetch(base + "/me", { headers: { Cookie: cookieHeader } });
+    assert.equal(session.headers.get("cache-control"), "no-store");
+    assert.equal(session.headers.get("netlify-cdn-cache-control"), "no-store");
+    assert.equal((await session.json()).user.id, userId);
+  }
+  const capabilities = await fetch(base.replace("/auth", "/ai/capabilities"), { headers: { Cookie: cookieHeader } });
+  assert.equal(capabilities.status, 200);
+  process.env.OPENROUTER_API_KEY = "test-only-ai-key";
+  const ai = require("../src/controllers/aiController");
+  let finishStream;
+  const streamGate = new Promise((resolve) => { finishStream = resolve; });
+  const model = t.mock.method(ai, "generateCompletion", async ({ onDelta }) => {
+    onDelta("Birinchi ");
+    await streamGate;
+    onDelta("javob");
+    return "Birinchi javob";
+  });
+  try {
+    const chat = await fetch(base.replace("/auth", "/ai/chat"), {
+      method: "POST",
+      headers: { Cookie: cookieHeader, Origin: process.env.CLIENT_URL, "Content-Type": "application/json", Accept: "application/x-ndjson" },
+      body: JSON.stringify({ messages: [{ role: "user", content: "Test" }] }),
+      signal: AbortSignal.timeout(5000)
+    });
+    assert.equal(chat.status, 200);
+    assert.match(chat.headers.get("content-type"), /application\/x-ndjson/);
+    assert.equal(chat.headers.get("netlify-cdn-cache-control"), "no-store");
+    const reader = chat.body.getReader();
+    const decoder = new TextDecoder();
+    assert.equal(decoder.decode((await reader.read()).value), '{"delta":"Birinchi "}\n');
+    finishStream();
+    let rest = "";
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      rest += decoder.decode(value);
+    }
+    assert.deepEqual(rest.trim().split("\n").map(JSON.parse), [{ delta: "javob" }, { done: true }]);
+  } finally {
+    finishStream();
+    model.mock.restore();
+    delete process.env.OPENROUTER_API_KEY;
+  }
+
+  const logout = await fetch(base + "/logout", { method: "POST", headers: { Origin: process.env.CLIENT_URL, Cookie: cookieHeader } });
+  assert.equal(logout.status, 200);
+  const cleared = logout.headers.getSetCookie()[0];
+  assert.match(cleared, /^__Host-novatube_token=;/);
+  assert.match(cleared, /Expires=Thu, 01 Jan 1970.*HttpOnly; Secure; SameSite=Lax/i);
+  const signedOut = await fetch(base + "/me");
+  assert.equal((await signedOut.json()).user, null);
   assert.equal((await post("/verify-email", { token: secondToken, password })).status, 400);
 
   assert.equal((await post("/forgot-password", { email: identity.email })).status, 200);

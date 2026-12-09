@@ -12,6 +12,16 @@
     Referrer-Policy = "no-referrer"
     Cache-Control = "no-store"
 
+[[edge_functions]]
+  function = "ai-chat-proxy"
+  path = "/api/ai/chat"
+
+[[redirects]]
+  from = "/api/*"
+  to = "https://newtubeai-backend.onrender.com/api/:splat"
+  status = 200
+  force = true
+
 [[redirects]]
   from = "/*"
   to = "/index.html"

@@ -6,7 +6,6 @@ const jwt = require("jsonwebtoken");
 process.env.NODE_ENV = "production";
 process.env.CLIENT_URL = "https://app.example.test";
 process.env.JWT_SECRET = "unit-test-only-session-signing-key";
-process.env.SESSION_COOKIE_SAME_SITE = "none";
 process.env.TRUST_PROXY_HOPS = "0";
 
 const app = require("../src/app");
@@ -37,11 +36,12 @@ test("API applies session, origin, payload and rate-limit policies", async (t) =
       const response = await fetch(api + route);
       assert.equal(response.status, 401);
       assert.equal(response.headers.get("cache-control"), "no-store");
+      assert.equal(response.headers.get("netlify-cdn-cache-control"), "no-store");
     }
     const expired = jwt.sign({ id: "5d9b8eb9da194c70b205d652" }, process.env.JWT_SECRET, { expiresIn: -1 });
-    const response = await fetch(api + "/auth/me", { headers: { Cookie: `novatube_token=${expired}` } });
+    const response = await fetch(api + "/auth/me", { headers: { Cookie: `__Host-novatube_token=${expired}` } });
     assert.equal((await response.json()).user, null);
-    assert.match(response.headers.get("set-cookie"), /HttpOnly; Secure; SameSite=None/i);
+    assert.match(response.headers.get("set-cookie"), /HttpOnly; Secure; SameSite=Lax/i);
   });
 
   await t.test("credentialed CORS and request-origin validation use the same allowlist", async () => {
@@ -49,7 +49,7 @@ test("API applies session, origin, payload and rate-limit policies", async (t) =
     assert.equal(good.status, 200);
     assert.equal(good.headers.get("access-control-allow-origin"), allowed);
     assert.equal(good.headers.get("access-control-allow-credentials"), "true");
-    assert.match(good.headers.get("set-cookie"), /HttpOnly; Secure; SameSite=None/i);
+    assert.match(good.headers.get("set-cookie"), /HttpOnly; Secure; SameSite=Lax/i);
     const denied = await post("/auth/logout", {}, "https://other.example.test");
     assert.equal(denied.status, 403);
     assert.equal(denied.headers.get("access-control-allow-origin"), null);

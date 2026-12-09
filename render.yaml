@@ -19,9 +19,6 @@ services:
         sync: false
       - key: CLIENT_URL
         sync: false
-      # Netlify and Render use different site domains. The backend also sets Partitioned.
-      - key: SESSION_COOKIE_SAME_SITE
-        value: none
       - key: BREVO_API_KEY
         sync: false
       - key: EMAIL_FROM

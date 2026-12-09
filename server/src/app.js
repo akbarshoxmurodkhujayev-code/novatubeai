@@ -41,6 +41,7 @@ app.get("/api/health/ready", (req, res) => {
 
 app.use("/api", (req, res, next) => {
   res.set("Cache-Control", "no-store");
+  res.set("Netlify-CDN-Cache-Control", "no-store");
   if (app.locals.draining) return res.status(503).json({ success: false, message: "Xizmat vaqtincha band." });
   next();
 });
