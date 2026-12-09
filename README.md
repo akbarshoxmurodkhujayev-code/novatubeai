@@ -23,7 +23,7 @@ Kalitlar faqat serverda turadi, brauzerga chiqmaydi.
 
 Tugallanmagan ro‘yxatdan o‘tish uchun kirish sahifasidan tasdiqlash havolasini qayta so‘rash mumkin. Tasdiqlash havolasida avval tanlangan parol so‘raladi. U esdan chiqqan bo‘lsa, parolni tiklash havolasini so‘rang. Emaildagi haqiqiy tiklash havolasi bilan yangi parol saqlanganda hisob tasdiqlanadi va eski havolalar bekor bo‘ladi. Auth frontend va backend yangilanishlarini birga chiqaring.
 
-Yangi hisobning username’i ism yoki taxallusdan avtomatik yaratiladi. Shu username band bo‘lsa, server raqamli qo‘shimcha ajratadi. Bir xil ism ishlatish mumkin, email manzili esa yagona bo‘lishi kerak.
+Yangi hisobning username’i ism yoki taxallusdan avtomatik yaratiladi. Shu username band bo‘lsa, server harf-raqamli qo‘shimcha ajratadi. Bir xil ism ishlatish mumkin, email manzili esa yagona bo‘lishi kerak.
 
 ## Imkoniyatlar
 - Google yoki email + parol bilan ro'yxatdan o'tish; emailni bir martalik havola bilan tasdiqlash
@@ -76,6 +76,59 @@ unset admin_password
 ```
 
 Bu buyruq faqat mavjud, faol va emaili tasdiqlangan admin parolini o‘zgartiradi. Oldingi sessiyalar va tiklash tokeni bekor qilinadi.
+
+### Bir martalik foydalanuvchi reseti
+
+`server/scripts/resetUsers.js` alohida operator buyrug‘i. U ilovaning `.env` faylini yuklamaydi va faqat `RESET_MONGO_URI` qiymatidan foydalanadi. Production bazasiga ulanishdan oldin egasidan ruxsat oling. Buyruq uchun ilova bazasigagina ruxsat berilgan operator hisobidan foydalaning. Dry-run uchun o‘qish huquqi yetadi.
+
+1. `server` katalogida PowerShell orqali Atlas cluster hostini (URI’dagi port bo‘lsa, porti bilan) va ilova bazasining haqiqiy nomini kiriting. URI ichida ham shu baza nomi bo‘lsin. URI’ni buyruq argumentlariga yoki tarixiga yozmang.
+
+   ```powershell
+   $ResetHost = Read-Host 'MongoDB host'
+   $ResetDb = Read-Host 'MongoDB baza nomi'
+   $null = Read-Host 'URI’ni clipboard’ga nusxalang va Enter bosing'
+   try {
+       $env:RESET_MONGO_URI = ([string](Get-Clipboard -Raw)).Trim()
+   } finally {
+       Set-Clipboard -Value ' '
+   }
+   npm.cmd run users:reset -- --host $ResetHost --database $ResetDb
+   Remove-Item Env:RESET_MONGO_URI
+   ```
+
+2. `reset_target` va `reset_preview` satrlarini tekshiring. `ordinary` faqat `role: "user"` hisoblari, `unverifiedOrdinary` ularning tasdiqlanmagan qismi. `unverified` barcha rollardagi tasdiqlanmagan hisoblar soni. `administrators` va `otherRoles` saqlanadi. `potentialOrphans` resetdan keyin egasini yo‘qotadigan AI suhbatlari, xotiralari, ish maydoni yozuvlari, obunalar, izohlar va layklar sonini ko‘rsatadi. `existingOrphans` hozirning o‘zida egasi yo‘q yozuvlar soni. `avatarReferences` saqlash joyida qolishi mumkin bo‘lgan yuklangan avatar havolalari soni. `otherCollections` qo‘shimcha tekshiriladigan kolleksiyalar, `uniqueDisplayNameIndexes` esa mavjud bazada topilgan bir maydonli noyob `name` indekslari. Indeks chiqsa, uni alohida ko‘rib chiqing.
+
+3. Backup boshlanishidan oldin ilova va shu bazaga yozadigan boshqa jarayonlarni to‘xtating. Ushbu holatni reset yakunigacha saqlang. Butun ilova bazasini MongoDB Database Tools bilan zaxiralang. Maxfiy `uri` qiymatini shifrlangan, faqat operator o‘qiydigan disk/papkadagi YAML konfiguratsiyada saqlang. Shu papkada yangi arxiv yo‘lini tanlang. Arxivda parol xeshlari, foydalanuvchi ma’lumotlari va token xeshlari bor.
+
+   ```powershell
+   $DumpConfig = Read-Host 'Himoyalangan mongodump YAML fayli yo‘li'
+   $Archive = Read-Host 'Yangi gzip arxivining to‘liq yo‘li'
+   mongodump "--config=$DumpConfig" "--db=$ResetDb" --gzip "--archive=$Archive"
+   if ($LASTEXITCODE -ne 0) { throw 'Backup muvaffaqiyatsiz' }
+   $BackupHash = (Get-FileHash -LiteralPath $Archive -Algorithm SHA256).Hash
+   ```
+
+4. Zaxirani avval dry-run bilan tekshiring, keyin production’dan ajratilgan, bo‘sh MongoDB muhitiga sinov tariqasida tiklang. `$RestoreConfig` test muhitining URI’sini saqlagan **boshqa** himoyalangan YAML fayl. Tiklangan hisoblar va bog‘liq kolleksiyalar sonini dry-run hisoboti bilan solishtiring. Admin hisobi borligini ham tekshiring. Avatar fayllari MongoDB tashqarisida saqlanadi. Ularni saqlash kerak bo‘lsa, `AVATAR_UPLOAD_DIR` zaxirasini ham oling.
+
+   ```powershell
+   $RestoreConfig = Read-Host 'Ajratilgan test MongoDB uchun YAML fayli yo‘li'
+   if ((Get-FileHash -LiteralPath $Archive -Algorithm SHA256).Hash -ne $BackupHash) { throw 'Arxiv nazorat summasi mos kelmadi' }
+   $RestoreDb = 'novatube_restore_' + [guid]::NewGuid().ToString('N')
+   $RestoreArgs = @("--config=$RestoreConfig", '--gzip', "--archive=$Archive", "--nsInclude=$ResetDb.*", "--nsFrom=$ResetDb.*", "--nsTo=$RestoreDb.*")
+   mongorestore @RestoreArgs --dryRun
+   if ($LASTEXITCODE -ne 0) { throw 'Arxiv tekshiruvi muvaffaqiyatsiz' }
+   mongorestore @RestoreArgs --stopOnError
+   if ($LASTEXITCODE -ne 0) { throw 'Sinov tariqasida tiklash muvaffaqiyatsiz' }
+   ```
+
+5. Yakuniy dry-run uchun server katalogida tasdiqlangan arxiv yo‘li va oldindan tasdiqlangan SHA-256 qiymatini ishlating. `$ToolsBin` portativ Database Tools’ning `bin` papkasi. Skript arxivdagi hisoblarni himoyalangan lokal MongoDB’ga (`127.0.0.1:27017`) vaqtinchalik tiklaydi va production’dagi hisoblar bilan solishtiradi. `RESET_MONGO_URI` qiymatini 1-qadamdagi clipboard usuli bilan kiriting.
+
+   ```powershell
+   $resetArgs = @('--host', $ResetHost, '--database', $ResetDb, '--backup', $Archive, '--sha256', $BackupHash, '--tools-bin', $ToolsBin)
+   node.exe .\scripts\resetUsers.js @resetArgs
+   ```
+
+6. `reset_backup_verified` hodisasi chiqqach va egasi alohida rozilik bergach, yozuvlar to‘xtatilgan holda shu buyruqni `--execute` bilan qayta ishlating. Faqat ekranda ko‘rsatilgan `OCHIRISH <host>/<baza> 5` iborasi tasdiq bo‘ladi. Skript tranzaksiyada aynan backupdagi beshta `role: "user"` va `isEmailVerified: false` hisobini qayta tekshiradi. `reset_completed` hodisasida `ordinary: 0`, `administrators: 1` va `adminUnchanged: true` bo‘lishi kerak. Terminaldan `Remove-Item Env:RESET_MONGO_URI` bilan URI’ni olib tashlang.
 
 ### Render startup loglari
 

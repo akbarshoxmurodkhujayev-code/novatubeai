@@ -80,7 +80,7 @@ const createUniqueUsername = async (name) => {
   const base = normalizeUsername(name);
   if (!(await User.exists({ username: base }))) return base;
   for (let attempt = 0; attempt < 10; attempt += 1) {
-    const suffix = crypto.randomInt(1000, 100000).toString();
+    const suffix = crypto.randomBytes(6).readUIntBE(0, 6).toString(36);
     const candidate = `${base.slice(0, 30 - suffix.length - 1)}-${suffix}`;
     if (!(await User.exists({ username: candidate }))) return candidate;
   }

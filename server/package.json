@@ -8,6 +8,7 @@
     "verify:email": "node scripts/verifyEmail.js",
     "admin:check": "node scripts/manageAdmin.js",
     "admin:reset": "node scripts/manageAdmin.js --reset",
+    "users:reset": "node scripts/resetUsers.js",
     "dev": "node --watch src/server.js",
     "start": "node src/server.js"
   },
