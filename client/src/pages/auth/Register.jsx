@@ -6,6 +6,7 @@ import { getMe } from "../../redux/slices/authSlice";
 import { useDispatch } from "react-redux";
 import GoogleSignInButton from "../../components/auth/GoogleSignInButton";
 import AuthToast from "../../components/auth/AuthToast";
+import { authRequestMessage, emailValidationError, newPasswordError, passwordMismatch, passwordRequirements } from "../../components/auth/authFormValidation";
 
 function Register() {
   const dispatch = useDispatch();
@@ -17,7 +18,10 @@ function Register() {
     password: "",
     confirmPassword: ""
   });
+  const confirmationMismatch = form.confirmPassword.length > 0 && form.password !== form.confirmPassword;
   const [step, setStep] = useState("register");
+  const [recoveryRequired, setRecoveryRequired] = useState(false);
+  const recoveryEmail = encodeURIComponent(form.email.trim());
   const [loading, setLoading] = useState(false);
   const [retryAfter, setRetryAfter] = useState(0);
   const [showPassword, setShowPassword] = useState(false);
@@ -62,13 +66,18 @@ function Register() {
   }, [googleEnabled]);
 
   const handleChange = (event) => {
+    if (event.target.name === "email") setRecoveryRequired(false);
     setForm((current) => ({ ...current, [event.target.name]: event.target.value }));
   };
 
   const handleSubmit = async (event) => {
     event.preventDefault();
-    if (form.password !== form.confirmPassword) {
-      setToast("Parollar bir-biriga mos emas.");
+    const name = form.name.trim();
+    const fieldError = name.length < 2 || name.length > 50
+      ? "Ism 2–50 belgi orasida bo‘lsin."
+      : emailValidationError(form.email) || newPasswordError(form.password);
+    if (fieldError || form.password !== form.confirmPassword) {
+      setToast(fieldError || passwordMismatch);
       return;
     }
     if (!acceptedTerms) {
@@ -79,7 +88,7 @@ function Register() {
     setToast("");
     try {
       await api.post("/auth/register", {
-        name: form.name.trim(),
+        name,
         email: form.email.trim(),
         password: form.password,
         passwordConfirm: form.confirmPassword
@@ -87,7 +96,8 @@ function Register() {
       setStep("sent");
       setRetryAfter(60);
     } catch (error) {
-      setToast(error.response?.data?.message || "Ro'yxatdan o'tib bo'lmadi");
+      setRecoveryRequired(error.response?.data?.code === "registration_recovery_required");
+      setToast(authRequestMessage(error, "Hisob yaratish so‘rovi bajarilmadi. Birozdan keyin qayta urinib ko‘ring."));
       if (error.response?.status === 429 && error.response?.data?.retryAfterSeconds) {
         setRetryAfter(error.response.data.retryAfterSeconds);
       }
@@ -103,7 +113,7 @@ function Register() {
       setToast("Yangi tasdiqlash havolasi emailingizga yuborildi.");
       setRetryAfter(60);
     } catch (error) {
-      setToast(error.response?.data?.message || "Havolani qayta yuborib bo'lmadi");
+      setToast(authRequestMessage(error, "Tasdiqlash havolasini yuborib bo‘lmadi. Qayta urinib ko‘ring."));
       if (error.response?.status === 429 && error.response?.data?.retryAfterSeconds) {
         setRetryAfter(error.response.data.retryAfterSeconds);
       }
@@ -135,24 +145,28 @@ function Register() {
                 <label htmlFor="email">Email manzil</label>
                 <div className="auth-decorated-input">
                   <Mail size={18} aria-hidden="true" />
-                  <input id="email" type="email" name="email" autoComplete="email" placeholder="email@example.com" value={form.email} onChange={handleChange} required />
+                  <input id="email" type="email" name="email" autoComplete="email" maxLength={320} placeholder="email@example.com" value={form.email} onChange={handleChange} required />
                 </div>
               </div>
               <div className="auth-field">
                 <label htmlFor="password">Parol</label>
                 <div className="auth-input-wrap">
                   <LockKeyhole className="auth-field-icon" size={18} aria-hidden="true" />
-                  <input id="password" type={showPassword ? "text" : "password"} name="password" autoComplete="new-password" placeholder="Kamida 8 belgi" value={form.password} onChange={handleChange} minLength={8} maxLength={128} required />
+                  <input id="password" aria-describedby="register-password-hint" type={showPassword ? "text" : "password"} name="password" autoComplete="new-password" placeholder="Kamida 8 belgi" value={form.password} onChange={handleChange} minLength={8} maxLength={72} required />
                   <button className="auth-eye" type="button" aria-label={showPassword ? "Parolni yashirish" : "Parolni ko'rsatish"} onClick={() => setShowPassword((shown) => !shown)}>{showPassword ? <EyeOff size={18} /> : <Eye size={18} />}</button>
                 </div>
+                <small id="register-password-hint" className="auth-hint">{passwordRequirements}</small>
               </div>
               <div className="auth-field">
                 <label htmlFor="confirmPassword">Parolni takrorlang</label>
                 <div className="auth-input-wrap">
                   <LockKeyhole className="auth-field-icon" size={18} aria-hidden="true" />
-                  <input id="confirmPassword" type={showConfirmPassword ? "text" : "password"} name="confirmPassword" autoComplete="new-password" placeholder="Parolni qayta kiriting" value={form.confirmPassword} onChange={handleChange} minLength={8} maxLength={128} required />
+                  <input id="confirmPassword" aria-invalid={confirmationMismatch} aria-describedby="register-confirmation-hint" type={showConfirmPassword ? "text" : "password"} name="confirmPassword" autoComplete="new-password" placeholder="Parolni qayta kiriting" value={form.confirmPassword} onChange={handleChange} minLength={8} maxLength={72} required />
                   <button className="auth-eye" type="button" aria-label={showConfirmPassword ? "Parolni yashirish" : "Parolni ko'rsatish"} onClick={() => setShowConfirmPassword((shown) => !shown)}>{showConfirmPassword ? <EyeOff size={18} /> : <Eye size={18} />}</button>
                 </div>
+                <small id="register-confirmation-hint" className={confirmationMismatch ? "auth-hint auth-error" : "auth-hint"} aria-live="polite">
+                  {confirmationMismatch ? passwordMismatch : form.confirmPassword ? "Parollar mos." : ""}
+                </small>
               </div>
               <label className="auth-consent">
                 <input type="checkbox" checked={acceptedTerms} onChange={(event) => setAcceptedTerms(event.target.checked)} />
@@ -162,6 +176,12 @@ function Register() {
                 {loading ? "Hisob yaratilmoqda..." : retryAfter > 0 ? `Qayta urinish (${retryAfter}s)` : "Ro'yxatdan o'tish"}
               </button>
             </form>
+            {recoveryRequired && (
+              <>
+                <p className="auth-switch"><Link to={`/forgot-password?mode=verification&email=${recoveryEmail}`}>Tasdiqlash havolasini qayta yuborish</Link></p>
+                <p className="auth-switch"><Link to={`/forgot-password?email=${recoveryEmail}`}>Email orqali yangi parol o‘rnatish</Link></p>
+              </>
+            )}
             <p className="auth-switch">Hisobingiz bormi? <Link to="/login">Kirish</Link></p>
           </>
         ) : (
@@ -172,6 +192,7 @@ function Register() {
               {retryAfter > 0 ? `Qayta yuborish (${retryAfter}s)` : "Havolani qayta yuborish"}
             </button>
             <button type="button" className="auth-text-button" onClick={() => setStep("register")}>Email yoki ma'lumotlarni o'zgartirish</button>
+            <p className="auth-switch"><Link to={`/forgot-password?email=${recoveryEmail}`}>Parolni unutdingizmi?</Link></p>
             <p className="auth-switch">Emailni tasdiqlagach, <Link to="/login">hisobingizga kiring</Link>.</p>
           </div>
         )}

@@ -170,15 +170,19 @@ test("auth email flows integrate with Brevo and local MongoDB", {
   sent.length = 0;
   providerStatus = 201;
   const other = "Different-Test-47!";
-  assert.equal((await post("/register", { ...credentials, password: other, passwordConfirm: other })).status, 409);
+  const conflict = await post("/register", { ...credentials, password: other, passwordConfirm: other });
+  assert.equal(conflict.status, 409);
+  assert.equal((await conflict.json()).code, "registration_recovery_required");
   assert.equal(sent.length, 0);
 
-  const registration = await post("/register", { ...credentials, email: identity.email.toUpperCase() });
+  const registration = await post("/register", { ...credentials, name: "Retry Display Name", email: identity.email.toUpperCase() });
   assert.equal(registration.status, 201);
   assert.equal(registration.headers.get("set-cookie"), null);
   const firstToken = readToken(sent[0]);
   const pending = await User.findOne({ email: identity.email }).select(verificationFields + " +password");
   assert.equal(pending.password, initialHash);
+  assert.equal(pending.name, saved.name);
+  assert.equal(pending.username, saved.username);
   assert.equal(pending.isEmailVerified, false);
   assert.equal(pending.emailVerificationToken, hash(firstToken));
   const lifetime = pending.emailVerificationExpires.getTime() - Date.now();
@@ -196,8 +200,8 @@ test("auth email flows integrate with Brevo and local MongoDB", {
   assert.equal((await post("/resend-verification", { email: identity.email })).status, 200);
   const secondToken = readToken(sent[1]);
   assert.notEqual(secondToken, firstToken);
-  assert.equal((await post("/verify-email", { token: firstToken })).status, 400);
-  const verified = await post("/verify-email", { token: secondToken });
+  assert.equal((await post("/verify-email", { token: firstToken, password })).status, 400);
+  const verified = await post("/verify-email", { token: secondToken, password });
   assert.equal(verified.status, 200);
   const loggedIn = await fetch(base + "/login", {
     method: "POST", headers: { Origin: process.env.CLIENT_URL, "Content-Type": "application/json" },
@@ -211,7 +215,7 @@ test("auth email flows integrate with Brevo and local MongoDB", {
   assert.ok(!/; Domain=/i.test(sessionCookie));
   const session = await fetch(base + "/me", { headers: { Cookie: sessionCookie.split(";")[0] } });
   assert.equal((await session.json()).user.id, (await loggedIn.json()).user.id);
-  assert.equal((await post("/verify-email", { token: secondToken })).status, 400);
+  assert.equal((await post("/verify-email", { token: secondToken, password })).status, 400);
 
   assert.equal((await post("/forgot-password", { email: identity.email })).status, 200);
   const resetToken = readToken(sent[2]);
@@ -236,7 +240,7 @@ test("auth email flows integrate with Brevo and local MongoDB", {
   const rejected = await User.findOne({ email: limitedAccount.email }).select(verificationFields);
   assert.equal(rejected.isEmailVerified, false);
   assert.equal(rejected.emailVerificationToken, undefined);
-  assert.equal((await post("/verify-email", { token: readToken(sent[4]) })).status, 400);
+  assert.equal((await post("/verify-email", { token: readToken(sent[4]), password })).status, 400);
 
   const existing = await post("/forgot-password", { email: identity.email });
   const missing = await post("/forgot-password", { email: "nobody@example.test" });

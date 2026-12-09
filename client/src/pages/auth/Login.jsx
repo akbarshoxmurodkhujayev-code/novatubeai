@@ -6,6 +6,7 @@ import api from "../../api/api";
 import { getMe, loginUser, clearError } from "../../redux/slices/authSlice";
 import GoogleSignInButton from "../../components/auth/GoogleSignInButton";
 import AuthToast from "../../components/auth/AuthToast";
+import { currentPasswordError, emailValidationError } from "../../components/auth/authFormValidation";
 
 function Login() {
   const dispatch = useDispatch();
@@ -52,7 +53,11 @@ function Login() {
 
   const handleSubmit = async (event) => {
     event.preventDefault();
-    const result = await dispatch(loginUser(form));
+    dispatch(clearError());
+    const fieldError = emailValidationError(form.email) || currentPasswordError(form.password);
+    setToast(fieldError);
+    if (fieldError) return;
+    const result = await dispatch(loginUser({ ...form, email: form.email.trim() }));
     if (loginUser.fulfilled.match(result)) {
       navigate("/");
     }
@@ -67,23 +72,24 @@ function Login() {
         <p>Sevimli videolaringiz va AI yordamchingiz sizni kutmoqda.</p>
         {googleEnabled && <GoogleSignInButton onCredential={handleGoogleCredential} onError={handleGoogleError} />}
         {googleEnabled && <div className="auth-divider"><span>YOKI EMAIL ORQALI</span></div>}
-        <form className="auth-form" onSubmit={handleSubmit}>
+        <form className="auth-form" onSubmit={handleSubmit} noValidate>
           <div className="auth-field">
             <label htmlFor="email">Email manzil</label>
             <div className="auth-decorated-input">
               <Mail size={18} aria-hidden="true" />
-              <input id="email" type="email" name="email" autoComplete="email" placeholder="email@example.com" value={form.email} onChange={(event) => setForm((current) => ({ ...current, email: event.target.value }))} required />
+              <input id="email" type="email" name="email" autoComplete="email" maxLength={320} placeholder="email@example.com" value={form.email} onChange={(event) => setForm((current) => ({ ...current, email: event.target.value }))} required />
             </div>
           </div>
           <div className="auth-field">
             <label htmlFor="password">Parol</label>
             <div className="auth-input-wrap">
               <LockKeyhole className="auth-field-icon" size={18} aria-hidden="true" />
-              <input id="password" type={showPassword ? "text" : "password"} name="password" autoComplete="current-password" placeholder="Parolingiz" value={form.password} onChange={(event) => setForm((current) => ({ ...current, password: event.target.value }))} required />
+              <input id="password" type={showPassword ? "text" : "password"} name="password" autoComplete="current-password" maxLength={72} placeholder="Parolingiz" value={form.password} onChange={(event) => setForm((current) => ({ ...current, password: event.target.value }))} required />
               <button className="auth-eye" type="button" aria-label={showPassword ? "Parolni yashirish" : "Parolni ko'rsatish"} onClick={() => setShowPassword((shown) => !shown)}>{showPassword ? <EyeOff size={18} /> : <Eye size={18} />}</button>
             </div>
           </div>
-          <Link className="auth-forgot" to="/forgot-password">Parolni unutdingizmi?</Link>
+          <Link className="auth-forgot" to={`/forgot-password?email=${encodeURIComponent(form.email.trim())}`}>Parolni unutdingizmi?</Link>
+          <Link className="auth-forgot" to={`/forgot-password?mode=verification&email=${encodeURIComponent(form.email.trim())}`}>Tasdiqlash havolasini qayta yuborish</Link>
           <button className="auth-submit" type="submit" disabled={loading || googleLoading}>
             {loading ? "Kirilmoqda..." : "Kirish"}
           </button>

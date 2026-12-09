@@ -155,7 +155,7 @@ const sendVerificationLink = ({ email, name, token }) => sendActionLink({
   action: "verify-email",
   subject: "NewTube AI - email manzilini tasdiqlang",
   heading: "Emailni tasdiqlash",
-  description: "NewTube AI hisobingizni faollashtirish uchun quyidagi tugmani bosing."
+  description: "Hisobingizni faollashtirish uchun havolani ochib, ro‘yxatdan o‘tishda tanlagan parolingizni kiriting."
 });
 
 const sendPasswordResetLink = ({ email, name, token }) => sendActionLink({
@@ -165,7 +165,7 @@ const sendPasswordResetLink = ({ email, name, token }) => sendActionLink({
   action: "reset-password",
   subject: "NewTube AI - parolni tiklash",
   heading: "Parolni tiklash",
-  description: "Parolingizni o'zgartirish uchun quyidagi tugmani bosing."
+  description: "Yangi parol o‘rnatish uchun havolani oching. Ro‘yxatdan o‘tish tugallanmagan bo‘lsa, bu amal emailingizni ham tasdiqlaydi."
 });
 
 module.exports = { sendVerificationLink, sendPasswordResetLink, EmailDeliveryError, emailFailureDetails, verifyBrevoSender };

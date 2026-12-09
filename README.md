@@ -21,6 +21,10 @@ Kalitlar faqat serverda turadi, brauzerga chiqmaydi.
 
 `CLIENT_URL` client manziliga teng bo'lsin (CORS).
 
+Tugallanmagan ro‘yxatdan o‘tish uchun kirish sahifasidan tasdiqlash havolasini qayta so‘rash mumkin. Tasdiqlash havolasida avval tanlangan parol so‘raladi. U esdan chiqqan bo‘lsa, parolni tiklash havolasini so‘rang. Emaildagi haqiqiy tiklash havolasi bilan yangi parol saqlanganda hisob tasdiqlanadi va eski havolalar bekor bo‘ladi. Auth frontend va backend yangilanishlarini birga chiqaring.
+
+Yangi hisobning username’i ism yoki taxallusdan avtomatik yaratiladi. Shu username band bo‘lsa, server raqamli qo‘shimcha ajratadi. Bir xil ism ishlatish mumkin, email manzili esa yagona bo‘lishi kerak.
+
 ## Imkoniyatlar
 - Google yoki email + parol bilan ro'yxatdan o'tish; emailni bir martalik havola bilan tasdiqlash
 - Unutilgan parolni email orqali xavfsiz tiklash

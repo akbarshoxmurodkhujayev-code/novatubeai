@@ -69,7 +69,7 @@ test("real local MongoDB authentication and AI conversation ownership", { skip: 
   await User.create({ name: "Test Operator", email: adminEmail, password, role: "admin", isEmailVerified: true });
   assert.equal((await send("/health/ready")).status, 200);
 
-  const verifyBody = { token: verification.token };
+  const verifyBody = { token: verification.token, password: oldPassword };
   const verified = await send("/auth/verify-email", "POST", verifyBody);
   assert.equal(verified.status, 200);
   assert.equal((await send("/auth/verify-email", "POST", verifyBody)).status, 400);

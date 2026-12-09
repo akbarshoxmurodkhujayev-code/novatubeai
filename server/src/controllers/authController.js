@@ -133,7 +133,7 @@ exports.register = async (req, res) => {
 
     const existingUser = await User.findOne({ email }).select("+password +verificationResendAvailableAt");
 
-    if (existingUser?.isEmailVerified) {
+    if (existingUser && (existingUser.isEmailVerified || !existingUser.isActive)) {
       return res.status(409).json({
         success: false,
         message: "Bu email allaqachon ro'yxatdan o'tgan"
@@ -143,7 +143,8 @@ exports.register = async (req, res) => {
       const retryAfterSeconds = Math.ceil((existingUser.verificationResendAvailableAt - new Date()) / 1000);
       return res.set("Retry-After", String(retryAfterSeconds)).status(429).json({
         success: false,
-        message: `Tasdiqlash havolasini ${retryAfterSeconds} soniyadan keyin qayta yuboring`,
+        code: "registration_recovery_required",
+        message: `Tasdiqlash havolasini ${retryAfterSeconds} soniyadan keyin qayta yuboring yoki email orqali parolni tiklang.`,
         retryAfterSeconds
       });
     }
@@ -151,36 +152,43 @@ exports.register = async (req, res) => {
     if (existingUser && (!existingUser.password || !await bcrypt.compare(password, existingUser.password))) {
       return res.status(409).json({
         success: false,
-        message: "Tugallanmagan ro‘yxatdan o‘tish mavjud. Avvalgi parol bilan qayta urinib ko‘ring."
+        code: "registration_recovery_required",
+        message: "Bu email uchun ro‘yxatdan o‘tish tugallanmagan. Havolani qayta yuboring yoki emailingiz orqali yangi parol o‘rnating."
       });
     }
 
-    const username = normalizeUsername(name);
-    const usernameOwner = await User.findOne({ username });
-    if (usernameOwner && String(usernameOwner._id) !== String(existingUser?._id)) {
-      return res.status(409).json({ success: false, message: "Bu taxallus band. Boshqasini tanlang." });
-    }
-
-    const hashedPassword = existingUser?.password || await bcrypt.hash(password, 12);
     const { token, hash } = createActionToken();
     const now = new Date();
     const registration = {
-      name, username, password: hashedPassword, emailVerificationToken: hash,
+      emailVerificationToken: hash,
       emailVerificationExpires: new Date(now.getTime() + 30 * 60 * 1000),
       verificationResendAvailableAt: new Date(now.getTime() + 60_000)
     };
-    const user = existingUser
-      ? await User.findOneAndUpdate({
-        _id: existingUser._id, isEmailVerified: false, password: existingUser.password,
+    let user;
+    if (existingUser) {
+      user = await User.findOneAndUpdate({
+        _id: existingUser._id, isActive: true, isEmailVerified: false, password: existingUser.password,
         $or: [{ verificationResendAvailableAt: null }, { verificationResendAvailableAt: { $lte: now } }]
-      }, { $set: registration }, { returnDocument: "after", runValidators: true })
-      : await User.create({ ...registration, email, isEmailVerified: false });
+      }, { $set: registration }, { returnDocument: "after", runValidators: true });
+    } else {
+      const hashedPassword = await bcrypt.hash(password, 12);
+      for (let attempt = 0; attempt < 3; attempt += 1) {
+        const username = await createUniqueUsername(name);
+        try {
+          user = await User.create({ ...registration, name, username, password: hashedPassword, email, isEmailVerified: false });
+          break;
+        } catch (error) {
+          // The unique index still protects concurrent registrations with the same name.
+          if (error.code !== 11000 || !error.keyPattern?.username || attempt === 2) throw error;
+        }
+      }
+    }
     if (!user) {
       return res.status(409).json({ success: false, message: "Hisob holati o‘zgardi. So‘rovni qayta yuboring." });
     }
 
     try {
-      await sendVerificationLink({ email, name, token });
+      await sendVerificationLink({ email, name: user.name, token });
     } catch (error) {
       return await handleVerificationDeliveryFailure(req, res, "registration", user._id, hash, error);
     }
@@ -198,7 +206,9 @@ exports.register = async (req, res) => {
     if (error.code === 11000) {
       return res.status(409).json({
         success: false,
-        message: error.keyPattern?.username ? "Bu taxallus band. Boshqasini tanlang." : "Bu email allaqachon ro'yxatdan o'tgan"
+        message: error.keyPattern?.username
+          ? "Taxallus ajratilmadi. Bir ozdan keyin qayta urinib ko‘ring."
+          : "Bu email bilan hisob mavjud. Kirish yoki parolni tiklash sahifasidan foydalaning."
       });
     }
 
@@ -226,6 +236,10 @@ exports.login = async (req, res) => {
         success: false,
         message: "Email va parolni kiriting"
       });
+    }
+
+    if (!isValidEmail(email)) {
+      return res.status(400).json({ success: false, message: "Email manzilini to‘g‘ri kiriting." });
     }
 
     const user = await User.findOne({ email }).select("+password +authVersion");
@@ -325,7 +339,7 @@ exports.resendVerification = async (req, res) => {
       return res.status(400).json({ success: false, message: "Email manzilini kiriting" });
     }
     const user = await User.findOne({ email }).select("+verificationResendAvailableAt");
-    if (!user || user.isEmailVerified) {
+    if (!user || !user.isActive || user.isEmailVerified) {
       return res.status(200).json({ success: true, message: "Agar email tasdiqlash kutilayotgan bo'lsa, havola yuborildi." });
     }
 
@@ -341,7 +355,7 @@ exports.resendVerification = async (req, res) => {
     const { token, hash } = createActionToken();
     const now = new Date();
     const result = await User.updateOne({
-      _id: user._id, isEmailVerified: false,
+      _id: user._id, isActive: true, isEmailVerified: false,
       $or: [{ verificationResendAvailableAt: null }, { verificationResendAvailableAt: { $lte: now } }]
     }, { $set: {
       emailVerificationToken: hash,
@@ -380,7 +394,26 @@ exports.verifyEmail = async (req, res) => {
       return res.status(400).json({ success: false, message: "Tasdiqlash havolasi noto'g'ri yoki muddati tugagan" });
     }
     const hash = crypto.createHash("sha256").update(token).digest("hex");
+    const pending = await User.findOne({
+      emailVerificationToken: hash,
+      emailVerificationExpires: { $gt: new Date() },
+      isEmailVerified: false,
+      isActive: true
+    }).select("+password");
+    if (!pending) {
+      return res.status(400).json({ success: false, message: "Tasdiqlash havolasi yaroqsiz. Yangi havola so‘rang." });
+    }
+    if (!pending.password || !await bcrypt.compare(req.body.password, pending.password)) {
+      return res.status(400).json({
+        success: false,
+        message: "Avvalgi parol mos kelmadi. Parol esingizda bo‘lmasa, emailingiz orqali yangisini o‘rnating."
+      });
+    }
+
     const user = await User.findOneAndUpdate({
+      _id: pending._id,
+      password: pending.password,
+      isActive: true,
       emailVerificationToken: hash,
       emailVerificationExpires: { $gt: new Date() },
       isEmailVerified: false
@@ -389,14 +422,14 @@ exports.verifyEmail = async (req, res) => {
       $unset: {
         emailVerificationToken: "",
         emailVerificationExpires: "",
-        verificationResendAvailableAt: ""
+        verificationResendAvailableAt: "",
+        passwordResetToken: "",
+        passwordResetExpires: ""
       }
     }, { returnDocument: "after" }).select("+authVersion");
     if (!user) {
       return res.status(400).json({ success: false, message: "Tasdiqlash havolasi noto'g'ri, muddati tugagan yoki ishlatilgan" });
     }
-    if (!user.isActive) return res.status(403).json({ success: false, message: "Hisobingiz vaqtincha bloklangan" });
-
     const sessionToken = generateToken(user);
     setSession(res, sessionToken);
     return res.status(200).json({
@@ -477,19 +510,21 @@ exports.googleLogin = async (req, res) => {
   }
 };
 
+const emailRecoveryAccount = {
+  isActive: true,
+  $or: [{ isEmailVerified: { $ne: true } }, { password: { $type: "string", $ne: "" } }]
+};
+
 exports.forgotPassword = async (req, res) => {
   const email = normalizeEmail(req.body.email);
   if (!isValidEmail(email)) return res.status(400).json({ success: false, message: "Email manzili noto'g'ri" });
   const genericMessage = "Agar ushbu email hisobga tegishli bo'lsa, parolni tiklash havolasi yuboriladi.";
   try {
-    const user = await User.findOne({ email }).select("+password +passwordResetToken +passwordResetExpires");
-    if (!user?.isEmailVerified || !user.password) {
-      return res.json({ success: true, message: genericMessage });
-    }
     const { token, hash } = createActionToken();
-    user.passwordResetToken = hash;
-    user.passwordResetExpires = new Date(Date.now() + 30 * 60 * 1000);
-    await user.save();
+    const user = await User.findOneAndUpdate({ email, ...emailRecoveryAccount }, {
+      $set: { passwordResetToken: hash, passwordResetExpires: new Date(Date.now() + 30 * 60 * 1000) }
+    }).select("name");
+    if (!user) return res.json({ success: true, message: genericMessage });
     try {
       await sendPasswordResetLink({ email, name: user.name, token });
     } catch (error) {
@@ -523,14 +558,22 @@ exports.resetPassword = async (req, res) => {
       return res.status(400).json({ success: false, message: "Tiklash havolasi noto'g'ri yoki muddati tugagan" });
     }
     const hash = crypto.createHash("sha256").update(token).digest("hex");
-    const user = await User.findOneAndUpdate({
+    const tokenFilter = () => ({
+      ...emailRecoveryAccount,
       passwordResetToken: hash,
       passwordResetExpires: { $gt: new Date() }
-    }, {
-      $set: { password: await bcrypt.hash(password, 12) },
-      $unset: { passwordResetToken: "", passwordResetExpires: "" },
+    });
+    const pending = await User.findOne(tokenFilter()).select("_id");
+    if (!pending) return res.status(400).json({ success: false, message: "Tiklash havolasi yaroqsiz. Yangi havola so‘rang." });
+    const passwordHash = await bcrypt.hash(password, 12);
+    const user = await User.findOneAndUpdate({ _id: pending._id, ...tokenFilter() }, {
+      $set: { password: passwordHash, isEmailVerified: true },
+      $unset: {
+        passwordResetToken: "", passwordResetExpires: "",
+        emailVerificationToken: "", emailVerificationExpires: "", verificationResendAvailableAt: ""
+      },
       $inc: { authVersion: 1 }
-    }, { returnDocument: "after" }).select("+authVersion");
+    }, { returnDocument: "after" });
     if (!user) return res.status(400).json({ success: false, message: "Tiklash havolasi noto'g'ri, muddati tugagan yoki ishlatilgan" });
 
     return res.json({ success: true, message: "Parol yangilandi. Endi yangi parol bilan kiring." });

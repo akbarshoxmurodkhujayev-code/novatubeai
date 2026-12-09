@@ -1,6 +1,9 @@
 
 import { createSlice, createAsyncThunk } from "@reduxjs/toolkit";
 import api from "../../api/api";
+import { authRequestMessage } from "../../components/auth/authFormValidation";
+
+const sessionFailure = "Sessiya ochilmadi. Brauzer cookie sozlamalarini tekshiring.";
 
 export const getMe = createAsyncThunk(
   "auth/getMe",
@@ -18,17 +21,22 @@ export const getMe = createAsyncThunk(
 export const loginUser = createAsyncThunk(
   "auth/login",
   async (credentials, { rejectWithValue }) => {
+    let userId;
     try {
       const { data } = await api.post("/auth/login", credentials);
-      const session = await api.get("/auth/me");
-      if (!data.user?.id || session.data.user?.id !== data.user.id) {
-        return rejectWithValue("Sessiya ochilmadi. Brauzer cookie sozlamalarini tekshiring.");
-      }
-      return session.data.user;
+      userId = data.user?.id;
     } catch (error) {
-      return rejectWithValue(
-        error.response?.data?.message || "Login xatosi"
-      );
+      return rejectWithValue(authRequestMessage(error, "Kirish so‘rovi bajarilmadi. Qayta urinib ko‘ring."));
+    }
+
+    if (!userId) return rejectWithValue(sessionFailure);
+    try {
+      const { data } = await api.get("/auth/me");
+      if (data.user?.id !== userId) return rejectWithValue(sessionFailure);
+      return data.user;
+    } catch (error) {
+      if (error.response?.status === 401) return rejectWithValue(sessionFailure);
+      return rejectWithValue(authRequestMessage(error, "Sessiyani tekshirib bo‘lmadi. Qayta urinib ko‘ring."));
     }
   }
 );
