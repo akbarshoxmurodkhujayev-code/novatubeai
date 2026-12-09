@@ -10,7 +10,7 @@ Client: React + Vite + Redux Toolkit. Server: Express + MongoDB + JWT (cookie).
 - OpenRouter odatda bepul modellar routeridan foydalanadi; pullik model kerak bo'lsa `OPENROUTER_MODEL` ni sozlang. Bepul router ham provayderning tezlik/so'rov limitlariga bog'liq.
 - Email tasdiqlash, tasdiqlash havolasini qayta yuborish va parolni tiklash uchun `BREVO_API_KEY` hamda Brevo’dagi tasdiqlangan `EMAIL_FROM` ni backendga sozlang. Havolalar bir martalik va 30 daqiqa amal qiladi.
 - Google orqali kirish uchun Google Cloud Console'da OAuth Web client yarating. Client ID'ni `server/.env` dagi `GOOGLE_CLIENT_ID` va `client/.env` dagi `VITE_GOOGLE_CLIENT_ID` ga kiriting; frontend originini OAuth client'ning authorized JavaScript origins qismiga qo'shing.
-- Backendda frontend originini `CLIENT_URL` sifatida belgilang. Bu emaildagi tasdiqlash va parol tiklash havolalarini yaratadi.
+- Backendda CORS uchun frontend originini `CLIENT_URL` sifatida belgilang. Production tasdiqlash va parol tiklash havolalari `https://novatubeai.netlify.app` manzilidan yig‘iladi.
 - Yangi admin hisobi uchun `ADMIN_EMAIL` va `ADMIN_PASSWORD` birga beriladi. Parol oddiy andozalardan xoli, kamida 8 belgi va ko‘pi bilan 72 UTF-8 bayt bo‘lsin. Harf, raqam hamda katta harf yoki maxsus belgi ishlating. `ADMIN_NAME` ixtiyoriy, uzunligi 2–50 belgi. Mavjud hisobning roli va paroli avtomatik o‘zgartirilmaydi.
 - Brevo’dagi faol yuboruvchini xat jo‘natmasdan tekshirish uchun `server` katalogida `npm run verify:email` ni ishlating. Bu tekshiruv API kaliti va yuboruvchini tekshiradi. Xatning manzilga yetib borishini Transactional Email loglaridan tekshiring.
 Kalitlar faqat serverda turadi, brauzerga chiqmaydi.
@@ -49,7 +49,7 @@ YouTube qidiruvi alohida kunlik kvotaga ega. Server qidiruv natijalarini 10 daqi
 
 ### Render
 
-`render.yaml` Node 24, `server` root katalogi, `npm ci --omit=dev`, `npm start` va `/api/health/ready` tekshiruvini belgilaydi. Mavjud xizmat uchun shu qiymatlarni dashboardda moslang. `MONGO_URI`, kamida 32 baytli tasodifiy `JWT_SECRET`, `CLIENT_URL` va ishlatiladigan integratsiya kalitlarini xavfsiz muhit o‘zgaruvchilari sifatida kiriting. `CLIENT_URL` bir nechta originni vergul bilan qabul qiladi. Birinchi origin email havolalari uchun ishlatiladi. `GET /api/health/live` jarayonni, `GET /api/health/ready` esa MongoDB ulanishi va shutdown holatini tekshiradi.
+`render.yaml` Node 24, `server` root katalogi, `npm ci --omit=dev`, `npm start` va `/api/health/ready` tekshiruvini belgilaydi. Mavjud xizmat uchun shu qiymatlarni dashboardda moslang. `MONGO_URI`, kamida 32 baytli tasodifiy `JWT_SECRET`, `CLIENT_URL` va ishlatiladigan integratsiya kalitlarini xavfsiz muhit o‘zgaruvchilari sifatida kiriting. `CLIENT_URL` bir nechta originni vergul bilan qabul qiladi. Originlar tartibi production email havolalariga ta’sir qilmaydi. `GET /api/health/live` jarayonni, `GET /api/health/ready` esa MongoDB ulanishi va shutdown holatini tekshiradi.
 
 Brauzer sessiyasi uchun frontend va API’ni bitta saytning HTTPS subdomenlarida joylashtiring, masalan `app.example.com` va `api.example.com`. Netlify va Render alohida sayt domenlarida qolsa, backendda `SESSION_COOKIE_SAME_SITE=none` kerak. Ushbu rejim `Secure`, `HttpOnly` va `Partitioned` cookie yuboradi. Login `/api/auth/me` orqali sessiyani tasdiqlaydi. Brauzer partitioned cookie’ni qabul qilmasa, bitta sayt ostidagi HTTPS subdomenlardan foydalaning. `TRUST_PROXY_HOPS` qiymatini Render va har qanday oraliq reverse proxy zanjirida staging trafik bilan tekshiring. `0` qiymati forwarded IP manzilini o‘qimaydi. Rate limitlar hozir har bir jarayon xotirasida ishlaydi.
 
@@ -59,7 +59,11 @@ OpenRouter chat javoblarini oqimda yuboradi. Anthropic bilan ayni chat javobi ta
 
 ### Render’da email
 
-Render xizmatining **Environment** bo‘limida `BREVO_API_KEY` uchun Brevo API kalitini va `EMAIL_FROM` uchun o‘sha Brevo hisobidagi tasdiqlangan yuboruvchini kiriting. `EMAIL_FROM` oddiy email yoki `NewTube AI <sender@example.com>` shaklida bo‘lishi mumkin. `CLIENT_URL` ro‘yxatining birinchi qiymati production frontendining HTTPS origini bo‘lsin, masalan `https://novatubeai.netlify.app`. Ilova xatlarni Brevo Transactional API’ga HTTPS orqali yuboradi va javob uchun 15 soniya kutadi. Avvalgi `SMTP_*` qiymatlari ishlatilmaydi.
+Render xizmatining **Environment** bo‘limida `BREVO_API_KEY` uchun Brevo API kalitini va `EMAIL_FROM` uchun o‘sha Brevo hisobidagi tasdiqlangan yuboruvchini kiriting. `EMAIL_FROM` oddiy email yoki `NewTube AI <sender@example.com>` shaklida bo‘lishi mumkin. `CLIENT_URL` ro‘yxatiga `https://novatubeai.netlify.app` originini kiriting. Ilova xatlarni Brevo Transactional API’ga HTTPS orqali yuboradi va javob uchun 15 soniya kutadi. Avvalgi `SMTP_*` qiymatlari ishlatilmaydi.
+
+Email boshqa qurilmada tasdiqlanganda kutish sahifasi `POST /api/auth/registration-status` orqali holatni aniqlab, kirish sahifasiga o‘tadi. Avvalgi parol va bir martalik havola tasdiqlash uchun kerak. Sessiya login orqali ochiladi. `POST /api/auth/registration-resend` kutish sahifasidagi maxfiy identifikator orqali havolani yangilaydi. Identifikatorning faqat xeshi serverda saqlanadi va u 24 soatdan keyin yaroqsiz bo‘ladi. Email havolasi 30 daqiqa amal qiladi.
+
+Autentifikatsiya xatlarida Brevo’ga `contactPixelTrackingConsent: false` yuboriladi. Brevo sozlamalarida per-contact consent’ni yoqing va haqiqiy test xatida tugmaning yakuniy manzilini tekshiring. Agar Brevo oraliq click URL qo‘shsa, autentifikatsiya xatlari uchun qayta yozishni o‘chirish imkoniyatini Brevo Support bilan tekshiring. [Brevo tracking sozlamalari](https://help.brevo.com/hc/en-us/articles/37114679474706-About-email-tracking-pixels-and-the-CNIL-recommendation-in-Brevo)
 
 Brevo `429` qaytarsa, server provayder ko‘rsatgan muddatga yangi yuborish so‘rovlarini to‘xtatadi. Ro‘yxatdan o‘tish va takroriy tasdiqlashda frontendga `Retry-After` qaytariladi. Parol tiklash javobi hisob borligini oshkor qilmaslik uchun umumiy shaklda qoladi. `email_delivery_failed` logida oqim nomi, so‘rov ID’si va tasniflangan sabab chiqadi.
 

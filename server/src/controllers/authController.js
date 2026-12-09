@@ -76,6 +76,37 @@ const createActionToken = () => {
   return { token, hash: crypto.createHash("sha256").update(token).digest("hex") };
 };
 
+const verificationWindow = 30 * 60 * 1000;
+const registrationStatusWindow = 24 * 60 * 60 * 1000;
+const verificationFields = "+emailVerificationExpires +verificationResendAvailableAt";
+
+const registrationStatusFilter = (statusId) => ({
+  registrationStatusHash: crypto.createHash("sha256").update(statusId).digest("hex"),
+  registrationStatusExpires: { $gt: new Date() }
+});
+
+function verificationState(user) {
+  const now = Date.now();
+  return {
+    state: user.isEmailVerified ? "verified" : user.emailVerificationExpires > now ? "pending" : "expired",
+    expiresAt: user.emailVerificationExpires ?? null,
+    resendAt: user.verificationResendAvailableAt ?? null,
+    serverNow: now
+  };
+}
+
+function invalidRegistrationStatus(res) {
+  return res.status(404).json({ success: false, message: "Ro‘yxatdan o‘tish holati topilmadi." });
+}
+
+exports.registrationStatus = async (req, res) => {
+  res.set("Cache-Control", "no-store");
+  const user = await User.findOne({ ...registrationStatusFilter(req.body.statusId), isActive: true })
+    .select("isEmailVerified " + verificationFields).lean();
+  if (!user) return invalidRegistrationStatus(res);
+  return res.json(verificationState(user));
+};
+
 const createUniqueUsername = async (name) => {
   const base = normalizeUsername(name);
   if (!(await User.exists({ username: base }))) return base;
@@ -159,9 +190,12 @@ exports.register = async (req, res) => {
 
     const { token, hash } = createActionToken();
     const now = new Date();
+    const status = createActionToken();
     const registration = {
+      registrationStatusHash: status.hash,
+      registrationStatusExpires: new Date(now.getTime() + registrationStatusWindow),
       emailVerificationToken: hash,
-      emailVerificationExpires: new Date(now.getTime() + 30 * 60 * 1000),
+      emailVerificationExpires: new Date(now.getTime() + verificationWindow),
       verificationResendAvailableAt: new Date(now.getTime() + 60_000)
     };
     let user;
@@ -193,11 +227,13 @@ exports.register = async (req, res) => {
       return await handleVerificationDeliveryFailure(req, res, "registration", user._id, hash, error);
     }
 
-    return res.status(201).json({
+    return res.set("Cache-Control", "no-store").status(201).json({
       success: true,
       message: "Tasdiqlash havolasi emailingizga yuborildi",
       requiresVerification: true,
-      email
+      email,
+      statusId: status.token,
+      ...verificationState(registration)
     });
 
   } catch (error) {
@@ -334,11 +370,16 @@ exports.updateProfile = async (req, res) => {
 
 exports.resendVerification = async (req, res) => {
   try {
+    const statusId = req.body.statusId;
     const email = normalizeEmail(req.body.email);
-    if (!isValidEmail(email)) {
+    if (!statusId && !isValidEmail(email)) {
       return res.status(400).json({ success: false, message: "Email manzilini kiriting" });
     }
-    const user = await User.findOne({ email }).select("+verificationResendAvailableAt");
+    const filter = statusId ? registrationStatusFilter(statusId) : { email };
+    if (statusId) res.set("Cache-Control", "no-store");
+    const user = await User.findOne(filter).select(verificationFields);
+    if (statusId && (!user || !user.isActive)) return invalidRegistrationStatus(res);
+    if (statusId && user.isEmailVerified) return res.json(verificationState(user));
     if (!user || !user.isActive || user.isEmailVerified) {
       return res.status(200).json({ success: true, message: "Agar email tasdiqlash kutilayotgan bo'lsa, havola yuborildi." });
     }
@@ -354,21 +395,23 @@ exports.resendVerification = async (req, res) => {
 
     const { token, hash } = createActionToken();
     const now = new Date();
+    const nextLink = {
+      emailVerificationToken: hash,
+      emailVerificationExpires: new Date(now.getTime() + verificationWindow),
+      verificationResendAvailableAt: new Date(now.getTime() + 60_000)
+    };
     const result = await User.updateOne({
+      ...(statusId ? registrationStatusFilter(statusId) : {}),
       _id: user._id, isActive: true, isEmailVerified: false,
       $or: [{ verificationResendAvailableAt: null }, { verificationResendAvailableAt: { $lte: now } }]
-    }, { $set: {
-      emailVerificationToken: hash,
-      emailVerificationExpires: new Date(now.getTime() + 30 * 60 * 1000),
-      verificationResendAvailableAt: new Date(now.getTime() + 60_000)
-    } });
+    }, { $set: nextLink });
     if (!result.matchedCount) {
       return res.set("Retry-After", "60").status(429).json({
         success: false, message: "Qayta tasdiqlashdan oldin biroz kuting.", retryAfterSeconds: 60
       });
     }
     try {
-      await sendVerificationLink({ email, name: user.name, token });
+      await sendVerificationLink({ email: user.email, name: user.name, token });
     } catch (error) {
       return await handleVerificationDeliveryFailure(req, res, "verification_resend", user._id, hash, error);
     }
@@ -376,7 +419,8 @@ exports.resendVerification = async (req, res) => {
     return res.status(200).json({
       success: true,
       message: "Yangi tasdiqlash havolasi yuborildi",
-      retryAfterSeconds: 60
+      retryAfterSeconds: 60,
+      ...(statusId ? verificationState(nextLink) : {})
     });
   } catch (error) {
     console.error(JSON.stringify({ event: "auth_error", action: "Tasdiqlash havolasini yuborish xatosi", requestId: req.id, code: Number(error.responseCode || error.code) || undefined }));
@@ -418,7 +462,7 @@ exports.verifyEmail = async (req, res) => {
       emailVerificationExpires: { $gt: new Date() },
       isEmailVerified: false
     }, {
-      $set: { isEmailVerified: true, lastLogin: new Date() },
+      $set: { isEmailVerified: true },
       $unset: {
         emailVerificationToken: "",
         emailVerificationExpires: "",
@@ -426,16 +470,13 @@ exports.verifyEmail = async (req, res) => {
         passwordResetToken: "",
         passwordResetExpires: ""
       }
-    }, { returnDocument: "after" }).select("+authVersion");
+    }, { returnDocument: "after", projection: { _id: 1 } });
     if (!user) {
       return res.status(400).json({ success: false, message: "Tasdiqlash havolasi noto'g'ri, muddati tugagan yoki ishlatilgan" });
     }
-    const sessionToken = generateToken(user);
-    setSession(res, sessionToken);
-    return res.status(200).json({
+    return res.set("Cache-Control", "no-store").json({
       success: true,
-      message: "Email tasdiqlandi",
-      user: publicUser(user)
+      message: "Email muvaffaqiyatli tasdiqlandi!"
     });
   } catch (error) {
     console.error(JSON.stringify({ event: "auth_error", action: "Email tasdiqlash xatosi", requestId: req.id, code: Number(error.responseCode || error.code) || undefined }));

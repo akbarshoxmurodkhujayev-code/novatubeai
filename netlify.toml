@@ -6,6 +6,12 @@
 [build.environment]
   NODE_VERSION = "24"
 
+[[headers]]
+  for = "/verify-email"
+  [headers.values]
+    Referrer-Policy = "no-referrer"
+    Cache-Control = "no-store"
+
 [[redirects]]
   from = "/*"
   to = "/index.html"

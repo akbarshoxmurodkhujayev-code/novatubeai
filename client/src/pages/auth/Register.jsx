@@ -6,6 +6,8 @@ import { getMe } from "../../redux/slices/authSlice";
 import { useDispatch } from "react-redux";
 import GoogleSignInButton from "../../components/auth/GoogleSignInButton";
 import AuthToast from "../../components/auth/AuthToast";
+import VerificationWaiting from "../../components/auth/VerificationWaiting";
+import { maskRegistrationEmail, readRegistrationWait, saveRegistrationWait, syncRegistrationWait } from "../../components/auth/verificationWait";
 import { authRequestMessage, emailValidationError, newPasswordError, passwordMismatch, passwordRequirements } from "../../components/auth/authFormValidation";
 
 function Register() {
@@ -19,7 +21,7 @@ function Register() {
     confirmPassword: ""
   });
   const confirmationMismatch = form.confirmPassword.length > 0 && form.password !== form.confirmPassword;
-  const [step, setStep] = useState("register");
+  const [waiting, setWaiting] = useState(readRegistrationWait);
   const [recoveryRequired, setRecoveryRequired] = useState(false);
   const recoveryEmail = encodeURIComponent(form.email.trim());
   const [loading, setLoading] = useState(false);
@@ -87,14 +89,20 @@ function Register() {
     setLoading(true);
     setToast("");
     try {
-      await api.post("/auth/register", {
+      const { data } = await api.post("/auth/register", {
         name,
         email: form.email.trim(),
         password: form.password,
         passwordConfirm: form.confirmPassword
       });
-      setStep("sent");
-      setRetryAfter(60);
+      const receipt = syncRegistrationWait({
+        statusId: data.statusId,
+        maskedEmail: maskRegistrationEmail(form.email.trim())
+      }, data);
+      saveRegistrationWait(receipt);
+      setWaiting(receipt);
+      setForm((current) => ({ ...current, password: "", confirmPassword: "" }));
+      setRetryAfter(0);
     } catch (error) {
       setRecoveryRequired(error.response?.data?.code === "registration_recovery_required");
       setToast(authRequestMessage(error, "Hisob yaratish so‘rovi bajarilmadi. Birozdan keyin qayta urinib ko‘ring."));
@@ -106,27 +114,17 @@ function Register() {
     }
   };
 
-  const resend = async () => {
-    setLoading(true);
-    try {
-      await api.post("/auth/resend-verification", { email: form.email.trim() });
-      setToast("Yangi tasdiqlash havolasi emailingizga yuborildi.");
-      setRetryAfter(60);
-    } catch (error) {
-      setToast(authRequestMessage(error, "Tasdiqlash havolasini yuborib bo‘lmadi. Qayta urinib ko‘ring."));
-      if (error.response?.status === 429 && error.response?.data?.retryAfterSeconds) {
-        setRetryAfter(error.response.data.retryAfterSeconds);
-      }
-    } finally {
-      setLoading(false);
-    }
+  const changeEmail = () => {
+    saveRegistrationWait(null);
+    setWaiting(null);
+    setRecoveryRequired(false);
   };
 
   return (
     <main className="auth-page auth-login-page auth-register-page">
       <AuthToast message={toast} type={toast.includes("yuborildi") ? "success" : "error"} onDismiss={() => setToast("")} />
       <section className="auth-card">
-        {step === "register" ? (
+        {!waiting ? (
           <>
             <h1>NewTube <span>AI</span></h1>
             <h2>Hisob yaratish</h2>
@@ -185,16 +183,7 @@ function Register() {
             <p className="auth-switch">Hisobingiz bormi? <Link to="/login">Kirish</Link></p>
           </>
         ) : (
-          <div className="auth-message">
-            <h2>Emailni tasdiqlang</h2>
-            <p><b>{form.email}</b> manziliga bir martalik tasdiqlash havolasi yuborildi. Emaildagi tugmani 30 daqiqa ichida bosing.</p>
-            <button type="button" className="auth-submit" disabled={loading || retryAfter > 0} onClick={resend}>
-              {retryAfter > 0 ? `Qayta yuborish (${retryAfter}s)` : "Havolani qayta yuborish"}
-            </button>
-            <button type="button" className="auth-text-button" onClick={() => setStep("register")}>Email yoki ma'lumotlarni o'zgartirish</button>
-            <p className="auth-switch"><Link to={`/forgot-password?email=${recoveryEmail}`}>Parolni unutdingizmi?</Link></p>
-            <p className="auth-switch">Emailni tasdiqlagach, <Link to="/login">hisobingizga kiring</Link>.</p>
-          </div>
+          <VerificationWaiting initial={waiting} onCancel={changeEmail} />
         )}
       </section>
     </main>

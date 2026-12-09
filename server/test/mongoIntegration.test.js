@@ -72,6 +72,7 @@ test("real local MongoDB authentication and AI conversation ownership", { skip: 
   const verifyBody = { token: verification.token, password: oldPassword };
   const verified = await send("/auth/verify-email", "POST", verifyBody);
   assert.equal(verified.status, 200);
+  assert.equal(verified.headers.get("set-cookie"), null);
   assert.equal((await send("/auth/verify-email", "POST", verifyBody)).status, 400);
   let firstCookie = await login(firstEmail);
   const secondCookie = await login(secondEmail);

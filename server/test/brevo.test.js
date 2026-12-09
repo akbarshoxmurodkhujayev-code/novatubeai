@@ -40,9 +40,10 @@ test("requests Brevo with the verified sender, both templates, and a bounded tim
   for (const [index, action] of ["verify-email", "reset-password"].entries()) {
     const message = requests[index];
     assert.deepEqual(message.sender, { email: senderEmail, name: "NewTube AI" });
-    assert.deepEqual(message.to, [{ email: sample.email }]);
+    assert.deepEqual(message.to, [{ email: sample.email, contactPixelTrackingConsent: false }]);
     const url = new URL(message.textContent.match(/https:\/\/\S+/)[0]);
-    assert.equal(url.hostname, "frontend.example.test");
+    assert.equal(url.origin, "https://novatubeai.netlify.app");
+    assert.ok(message.htmlContent.includes(`href="${url.href}"`));
     assert.equal(url.pathname, "/" + action);
     assert.equal(url.searchParams.get("token"), sample.token);
     assert.match(message.htmlContent, /Test &lt;Guest&gt; &amp; Team/);
@@ -178,8 +179,20 @@ test("auth email flows integrate with Brevo and local MongoDB", {
   const registration = await post("/register", { ...credentials, name: "Retry Display Name", email: identity.email.toUpperCase() });
   assert.equal(registration.status, 201);
   assert.equal(registration.headers.get("set-cookie"), null);
+  const { statusId, expiresAt, resendAt, state } = await registration.json();
+  assert.match(statusId, /^[a-f\d]{64}$/);
+  assert.equal(state, "pending");
+  assert.ok(Date.parse(resendAt) < Date.parse(expiresAt));
+  const checkStatus = (key = statusId) => post("/registration-status", { statusId: key });
+  const initialStatus = await checkStatus();
+  assert.equal(initialStatus.headers.get("cache-control"), "no-store");
+  assert.deepEqual(Object.keys(await initialStatus.json()).sort(), ["expiresAt", "resendAt", "serverNow", "state"]);
+  assert.equal((await checkStatus("0".repeat(64))).status, 404);
+  assert.equal((await post("/registration-status", { email: identity.email })).status, 400);
   const firstToken = readToken(sent[0]);
-  const pending = await User.findOne({ email: identity.email }).select(verificationFields + " +password");
+  assert.notEqual(statusId, firstToken);
+  const pending = await User.findOne({ email: identity.email }).select(verificationFields + " +password +registrationStatusHash");
+  assert.equal(pending.registrationStatusHash, hash(statusId));
   assert.equal(pending.password, initialHash);
   assert.equal(pending.name, saved.name);
   assert.equal(pending.username, saved.username);
@@ -196,13 +209,32 @@ test("auth email flows integrate with Brevo and local MongoDB", {
   assert.deepEqual(await wrongPassword.json(), deniedBody);
   assert.equal((await post("/resend-verification", { email: identity.email })).status, 429);
 
-  await User.updateOne({ _id: pending._id }, { $set: { verificationResendAvailableAt: null } });
-  assert.equal((await post("/resend-verification", { email: identity.email })).status, 200);
+  await User.updateOne({ _id: pending._id }, { $set: { verificationResendAvailableAt: null, emailVerificationExpires: new Date(0) } });
+  assert.equal((await (await checkStatus()).json()).state, "expired");
+  assert.equal((await post("/verify-email", { token: firstToken, password })).status, 400);
+  const resent = await post("/registration-resend", { statusId });
+  assert.equal(resent.status, 200);
+  const resendBody = await resent.json();
+  assert.equal(resendBody.state, "pending");
+  assert.ok(Date.parse(resendBody.expiresAt) >= Date.parse(expiresAt));
   const secondToken = readToken(sent[1]);
   assert.notEqual(secondToken, firstToken);
   assert.equal((await post("/verify-email", { token: firstToken, password })).status, 400);
-  const verified = await post("/verify-email", { token: secondToken, password });
+  const scanner = await fetch(base + "/verify-email?token=" + secondToken);
+  assert.equal(scanner.status, 404);
+  assert.equal((await (await checkStatus()).json()).state, "pending");
+  const verified = await realFetch(base + "/verify-email", {
+    method: "POST", headers: { "Content-Type": "application/json", "User-Agent": "Mock mobile browser" },
+    body: JSON.stringify({ token: secondToken, password })
+  });
   assert.equal(verified.status, 200);
+  assert.equal(verified.headers.get("set-cookie"), null);
+  const observed = await checkStatus();
+  assert.equal(observed.headers.get("set-cookie"), null);
+  assert.equal((await observed.json()).state, "verified");
+  assert.equal((await (await fetch(base + "/me")).json()).user, null);
+  await User.updateOne({ _id: pending._id }, { $set: { registrationStatusExpires: new Date(0) } });
+  assert.equal((await checkStatus()).status, 404);
   const loggedIn = await fetch(base + "/login", {
     method: "POST", headers: { Origin: process.env.CLIENT_URL, "Content-Type": "application/json" },
     body: JSON.stringify({ email: " " + identity.email.toUpperCase() + " ", password })

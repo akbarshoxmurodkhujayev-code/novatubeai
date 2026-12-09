@@ -4,6 +4,7 @@ const { isValidEmail } = require("../utils/authValidation");
 const SEND_EMAIL_URL = "https://api.brevo.com/v3/smtp/email";
 const SENDERS_URL = "https://api.brevo.com/v3/senders";
 const TIMEOUT_MS = 15_000;
+const PRODUCTION_FRONTEND = new URL("https://novatubeai.netlify.app");
 let blockedUntil = 0;
 
 class EmailDeliveryError extends Error {
@@ -91,7 +92,7 @@ async function deliverEmail({ email, subject, textContent, htmlContent }) {
     throw new EmailDeliveryError("brevo_rate_limited", { retryAfterSeconds: Math.ceil(remaining / 1000) });
   }
   const { response } = await requestBrevo(SEND_EMAIL_URL, apiKey, {
-    sender, to: [{ email }], subject, textContent, htmlContent
+    sender, to: [{ email, contactPixelTrackingConsent: false }], subject, textContent, htmlContent
   });
   // Acknowledgement uses the status alone. Provider response bodies are never logged.
   const error = response.status === 201 ? null : providerFailure(response);
@@ -130,8 +131,9 @@ const escapeHtml = (value) => String(value || "").replace(/[&<>"']/g, (char) => 
 })[char]);
 
 const getClientUrl = () => {
+  if (process.env.NODE_ENV === "production") return PRODUCTION_FRONTEND.origin;
   const origin = httpOrigin((process.env.CLIENT_URL || "").split(",")[0].trim());
-  if (!origin || (process.env.NODE_ENV === "production" && !origin.startsWith("https://"))) {
+  if (!origin) {
     throw new EmailDeliveryError("invalid_email_client_url");
   }
   return origin;

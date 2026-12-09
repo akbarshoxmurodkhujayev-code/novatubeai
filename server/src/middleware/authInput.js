@@ -14,6 +14,7 @@ const schemas = {
   register: z.object({ name, email, password, ...confirmation }),
   verify: z.object({ token, password: currentPassword.refine((value) => value.length > 0) }),
   email: z.object({ email }),
+  registrationStatus: z.object({ statusId: z.string().regex(/^[a-f\d]{64}$/) }),
   google: z.object({ credential: text(8192) }),
   login: z.object({ email, password: currentPassword }),
   reset: z.object({ token, password, ...confirmation })

@@ -1,19 +1,15 @@
 import { useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { motion } from "framer-motion";
-import { CheckCircle2 } from "lucide-react";
-import { useDispatch } from "react-redux";
+import { VerificationSuccess } from "../../components/auth/VerificationWaiting";
 import api from "../../api/api";
-import { getMe } from "../../redux/slices/authSlice";
 import { authRequestMessage, currentPasswordError } from "../../components/auth/authFormValidation";
 
 function VerifyEmail() {
   const [searchParams] = useSearchParams();
-  const dispatch = useDispatch();
   const [status, setStatus] = useState("idle");
   const [password, setPassword] = useState("");
   const [message, setMessage] = useState("");
-  const [hasSession, setHasSession] = useState(false);
   const token = searchParams.get("token") || "";
 
   const verify = async (event) => {
@@ -27,11 +23,8 @@ function VerifyEmail() {
     setStatus("loading");
     setMessage("");
     try {
-      const { data } = await api.post("/auth/verify-email", { token, password });
-      const result = await dispatch(getMe({ refresh: true }));
-      setHasSession(Boolean(data.user?.id && getMe.fulfilled.match(result) && result.payload?.id === data.user.id));
+      await api.post("/auth/verify-email", { token, password });
       setPassword("");
-      setMessage(data.message);
       setStatus("success");
     } catch (error) {
       setMessage(authRequestMessage(error, "Tasdiqlash so‘rovi bajarilmadi. Qayta urinib ko‘ring."));
@@ -44,14 +37,7 @@ function VerifyEmail() {
       <motion.section className="auth-card auth-message" initial={{ opacity: 0, scale: 0.96 }} animate={{ opacity: 1, scale: 1 }} transition={{ duration: 0.35 }}>
         <h1>NewTube <span>AI</span></h1>
         {status === "success" ? (
-          <>
-            <motion.div className="welcome-icon" initial={{ scale: 0.4, rotate: -25 }} animate={{ scale: 1, rotate: 0 }} transition={{ type: "spring", stiffness: 220, damping: 12 }}><CheckCircle2 size={54} /></motion.div>
-            <h2>Xush kelibsiz!</h2>
-            <p>{message}. Hisobingiz tasdiqlandi.</p>
-            <Link className="auth-submit auth-submit-link" to={hasSession ? "/" : "/login"}>
-              {hasSession ? "NewTube’ga o‘tish" : "Kirish sahifasiga o‘tish"}
-            </Link>
-          </>
+          <VerificationSuccess />
         ) : (
           <>
             <h2>Emailni tasdiqlang</h2>

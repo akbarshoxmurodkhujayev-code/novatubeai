@@ -8,6 +8,7 @@ const {
   usernameAvailability,
   verifyEmail,
   resendVerification,
+  registrationStatus,
   googleLogin,
   forgotPassword,
   resetPassword,
@@ -26,6 +27,7 @@ const router = express.Router();
 const loginLimiter = apiLimiter({ windowMs: 15 * 60 * 1000, limit: 20 });
 const registrationLimiter = apiLimiter({ windowMs: 15 * 60 * 1000, limit: 15 });
 const verificationLimiter = apiLimiter({ windowMs: 60 * 60 * 1000, limit: 10 });
+const statusLimiter = apiLimiter({ windowMs: 60_000, limit: 90 });
 const recoveryLimiter = apiLimiter({ windowMs: 60 * 60 * 1000, limit: 5 });
 const availabilityLimiter = apiLimiter({ windowMs: 15 * 60 * 1000, limit: 60 });
 const profileLimiter = apiLimiter({ windowMs: 15 * 60 * 1000, limit: 15, identity: true });
@@ -67,6 +69,8 @@ router.post("/username-availability", availabilityLimiter, json, form, authInput
 router.post("/register", registrationLimiter, json, form, authInput("register"), register);
 router.post("/verify-email", verificationLimiter, json, form, authInput("verify"), verifyEmail);
 router.post("/resend-verification", verificationLimiter, json, form, authInput("email"), resendVerification);
+router.post("/registration-status", statusLimiter, json, authInput("registrationStatus"), registrationStatus);
+router.post("/registration-resend", verificationLimiter, json, authInput("registrationStatus"), resendVerification);
 router.post("/google", loginLimiter, json, form, authInput("google"), googleLogin);
 router.post("/forgot-password", recoveryLimiter, json, form, authInput("email"), forgotPassword);
 router.post("/reset-password", recoveryLimiter, json, form, authInput("reset"), resetPassword);
