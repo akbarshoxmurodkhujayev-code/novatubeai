@@ -2,6 +2,7 @@ const express = require("express");
 const { protect } = require("../middleware/authMiddleware");
 const apiLimiter = require("../middleware/rateLimits");
 const yt = require("../services/youtube");
+const { getFeedCandidates } = require("../services/feedCandidates");
 
 const router = express.Router();
 router.use(protect);
@@ -16,6 +17,15 @@ router.get("/trending", async (req, res) => {
 });
 
 const searchLimiter = apiLimiter({ windowMs: 15 * 60 * 1000, limit: 40, identity: true });
+
+router.get("/feed/:kind", searchLimiter, async (req, res) => {
+  const { kind } = req.params;
+  const topic = typeof req.query.topic === "string" ? req.query.topic : "";
+  if (!["home", "shorts"].includes(kind) || !getFeedCandidates.accepts(kind, topic)) {
+    return res.status(400).json({ success: false, message: "Tavsiya bo‘limi topilmadi." });
+  }
+  return res.json(ok(await getFeedCandidates(kind, topic)));
+});
 
 router.get("/search", searchLimiter, async (req, res) => {
   const q = String(req.query.q || "").trim().slice(0, 100);

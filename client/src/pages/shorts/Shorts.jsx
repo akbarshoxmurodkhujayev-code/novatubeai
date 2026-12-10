@@ -1,8 +1,8 @@
-import { useCallback, useEffect, useRef, useState } from "react";
-import { useLocation } from "react-router-dom";
-import { ChevronDown, ChevronUp, Heart, MessageCircle, Share2, Volume2, VolumeX, X } from "lucide-react";
+import { memo, useCallback, useEffect, useRef, useState } from "react";
+import { ChevronDown, ChevronUp, Heart, MessageCircle, RefreshCw, Share2, Volume2, VolumeX, X } from "lucide-react";
 import { useSelector } from "react-redux";
-import useYT from "../../hooks/useYT";
+import useSmartFeed from "../../hooks/useSmartFeed";
+import useFeedPull from "../../hooks/useFeedPull";
 import useVideoMeta from "../../hooks/useVideoMeta";
 import SubscribeButton from "../../components/video/SubscribeButton";
 import Comments from "../../components/video/Comments";
@@ -16,9 +16,29 @@ import { combineCounts } from "../../utils/format";
 import { recordWatchedVideo } from "../../utils/watchHistory";
 
 const src = (id) =>
-  `https://www.youtube.com/embed/${id}?autoplay=1&mute=1&loop=1&playlist=${id}&controls=0&rel=0&playsinline=1&modestbranding=1&enablejsapi=1`;
+  `https://www.youtube.com/embed/${id}?autoplay=1&mute=1&loop=1&playlist=${id}&controls=1&rel=0&playsinline=1&enablejsapi=1&origin=${encodeURIComponent(window.location.origin)}`;
 
-function Short({ v, active, muted, onToggleMute, onComments, extraComments, setRef, iframeRef, onLoad }) {
+function ShortPlayer({ stage, video, iframeRef, onLoad }) {
+  const [visible, setVisible] = useState(false);
+  useEffect(() => {
+    const observer = new IntersectionObserver(([entry]) => {
+      if (entry.intersectionRatio <= 0.5) return;
+      setVisible(true);
+      observer.disconnect();
+    }, { threshold: 0.51 });
+    if (stage.current) observer.observe(stage.current);
+    return () => observer.disconnect();
+  }, [stage]);
+
+  return visible
+    ? <iframe ref={iframeRef} src={src(video.id)} title={video.title} onLoad={onLoad}
+      allow="autoplay; encrypted-media; picture-in-picture; fullscreen" referrerPolicy="strict-origin-when-cross-origin" />
+    : <img src={video.thumb} alt="" loading="lazy" />;
+}
+
+const Short = memo(function Short({ v, index, registerSlide, active, muted, onToggleMute, onComments, extraComments, iframeRef, onLoad }) {
+  const stage = useRef(null);
+  const setNode = useCallback((element) => registerSlide(index, element), [registerSlide, index]);
   const { meta, toggleLike, error: socialError, liking } = useVideoMeta(v.id, active);
   const { stats: youtubeStats } = useYTStats(
     `/yt/video/${v.id}/stats`,
@@ -31,57 +51,50 @@ function Short({ v, active, muted, onToggleMute, onComments, extraComments, setR
   const closeShare = useCallback(() => setShareOpen(false), []);
 
   return (
-    <section className="short" ref={setRef} data-id={v.id}>
-      <div className="short-stage">
-        {active
-          ? <iframe ref={iframeRef} src={src(v.id)} title={v.title} onLoad={onLoad} allow="autoplay; encrypted-media; picture-in-picture; fullscreen" referrerPolicy="strict-origin-when-cross-origin" />
+    <section className="short" ref={setNode} data-id={v.id}>
+      <div className="short-stage" ref={stage}>
+        {active ? <ShortPlayer stage={stage} video={v} iframeRef={iframeRef} onLoad={onLoad} />
           : <img src={v.thumb} alt="" loading="lazy" />}
-        <div className="short-info">
+      </div>
+      <div className="short-info">
           <div className="row">
             <ChannelAvatar name={v.channelTitle} src={v.channelAvatar} />
             <b title={v.channelTitle}>
-              {v.channelTitle.length > 18 ? `${v.channelTitle.slice(0, 18).trim()}…` : v.channelTitle}
+              {v.channelTitle}
             </b>
             <SubscribeButton channelId={v.channelId} channelTitle={v.channelTitle} channelAvatar={v.channelAvatar} small />
           </div>
           <p>{v.title}</p>
+          {v.description && v.description !== v.title && <p className="short-description">{v.description}</p>}
+          {active && socialError && <p className="short-action-error" role="alert">{socialError}</p>}
           <div className="short-youtube-stats">
             {youtubeStats?.views !== null && youtubeStats?.views !== undefined && <span><CountDisplay value={youtubeStats.views} label="YouTube ko'rishlari" /> ko'rish</span>}
           </div>
-        </div>
       </div>
 
       <div className="short-rail">
-        <button className={`rail-btn ${meta.liked ? "on" : ""}`} onClick={toggleLike} disabled={!active || liking} aria-pressed={meta.liked} aria-label="Yoqdi"><Heart size={22} fill={meta.liked ? "currentColor" : "none"} /></button>
-        <span>{active && <CountDisplay value={totalLikes} label="Jami YouTube va NewTube layklari" />}</span>
-        {active && socialError && <span className="short-action-error" role="alert">{socialError}</span>}
-        <button className="rail-btn" onClick={() => onComments(v)} aria-label="Izohlar"><MessageCircle size={22} /></button>
-        <span>{active && <CountDisplay value={totalComments} label="Jami YouTube va NewTube izohlari" />}</span>
+        <div className="short-rail-action">
+          <button className={`rail-btn ${meta.liked ? "on" : ""}`} onClick={toggleLike} disabled={!active || liking} aria-pressed={meta.liked} aria-label="Yoqdi"><Heart size={22} fill={meta.liked ? "currentColor" : "none"} /></button>
+          {active && <CountDisplay value={totalLikes} label="Jami YouTube va NewTube layklari" />}
+        </div>
+        <div className="short-rail-action">
+          <button className="rail-btn" onClick={() => onComments(v)} aria-label="Izohlar"><MessageCircle size={22} /></button>
+          {active && <CountDisplay value={totalComments} label="Jami YouTube va NewTube izohlari" />}
+        </div>
         <button className="rail-btn" onClick={() => setShareOpen(true)} aria-label="Ulashish"><Share2 size={22} /></button>
-        <span />
         <OfflineSaveButton video={v} compact rail />
-        <span />
-        <button className="rail-btn" onClick={onToggleMute} aria-label={muted ? "Ovozni yoqish" : "Ovozni o'chirish"}>
+        <button className="rail-btn" onClick={onToggleMute} disabled={!active} aria-label={muted ? "Ovozni yoqish" : "Ovozni o'chirish"}>
           {muted ? <VolumeX size={22} /> : <Volume2 size={22} />}
         </button>
       </div>
       {shareOpen && <ShareDialog open url={`${window.location.origin}/watch/${v.id}`} title={v.title} onClose={closeShare} />}
     </section>
   );
-}
-
-const makeRefreshKey = () => {
-  if (globalThis.crypto?.randomUUID) return `${Date.now()}-${globalThis.crypto.randomUUID()}`;
-  return `${Date.now()}-${Math.random().toString(36).slice(2)}`;
-};
+});
 
 export default function Shorts() {
   const userId = useSelector((state) => state.auth.user?.id);
-  const location = useLocation();
-  const [refreshNonce] = useState(makeRefreshKey);
-  const refreshKey = `${refreshNonce}-${location.key}`;
-  const feed = useYT("/yt/shorts", { refresh: refreshKey, refreshSeed: refreshKey });
-  const { items, next, loading, error, loadMore, reload } = feed;
+  const { items, next, loading, error, loadMore, reload, version: refreshKey } = useSmartFeed("shorts");
   const [activeSelection, setActiveSelection] = useState({ key: "", index: 0 });
   const active = activeSelection.key === refreshKey ? activeSelection.index : 0;
   const [muted, setMuted] = useState(true);
@@ -89,8 +102,11 @@ export default function Shorts() {
   const [delta, setDelta] = useState({});
   const box = useRef(null);
   const nodes = useRef([]);
+  const registerSlide = useCallback((index, element) => { nodes.current[index] = element; }, []);
   const frame = useRef(null);
+  const restoreSound = useRef(null);
   const activeVideo = items[active];
+  useFeedPull(reload, box, Boolean(drawer));
 
   useEffect(() => {
     if (box.current) box.current.scrollTop = 0;
@@ -99,10 +115,6 @@ export default function Shorts() {
   useEffect(() => {
     if (activeVideo) recordWatchedVideo(activeVideo, userId);
   }, [activeVideo, userId]);
-
-  useEffect(() => {
-    if (next && !loading && !error && items.length === 0) loadMore();
-  }, [error, items.length, loadMore, loading, next]);
 
   useEffect(() => {
     const scrollBox = box.current;
@@ -134,7 +146,11 @@ export default function Shorts() {
 
   const go = useCallback((d) => {
     const i = Math.min(items.length - 1, Math.max(0, active + d));
-    nodes.current[i]?.scrollIntoView({ behavior: "smooth", block: "center" });
+    const destination = nodes.current[i];
+    if (destination) box.current?.scrollTo({
+      top: destination.offsetTop,
+      behavior: window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "instant" : "smooth"
+    });
   }, [active, items.length]);
 
   useEffect(() => {
@@ -147,19 +163,32 @@ export default function Shorts() {
     return () => window.removeEventListener("keydown", onKey);
   }, [drawer, go]);
 
-  const command = (func) =>
-    frame.current?.contentWindow?.postMessage(JSON.stringify({ event: "command", func, args: [] }), "https://www.youtube.com");
+  const command = useCallback((func) =>
+    frame.current?.contentWindow?.postMessage(JSON.stringify({ event: "command", func, args: [] }), "https://www.youtube.com"), []);
 
-  const toggleMute = () => {
+  const toggleMute = useCallback(() => {
     command(muted ? "unMute" : "mute");
     setMuted(!muted);
+  }, [command, muted]);
+
+  useEffect(() => () => window.clearTimeout(restoreSound.current), []);
+
+  const onLoad = () => {
+    window.clearTimeout(restoreSound.current);
+    const player = frame.current;
+    if (!muted) restoreSound.current = window.setTimeout(() => {
+      if (frame.current === player) command("unMute");
+    }, 600);
   };
 
-  // Yangi short yuklanganda tanlangan ovoz holatini qo'llaymiz
-  const onLoad = () => { if (!muted) setTimeout(() => command("unMute"), 600); };
-
   return (
-    <div className="shorts-feed" ref={box}>
+    <div className="shorts-viewport">
+      <nav className="short-feed-tools" aria-label="Shorts boshqaruvi">
+        <button className="rail-btn" type="button" onClick={() => go(-1)} disabled={active === 0} aria-label="Oldingi"><ChevronUp size={22} /></button>
+        <button className="rail-btn" type="button" onClick={reload} disabled={loading} title="Shorts yangilash" aria-label="Shorts yangilash"><RefreshCw size={19} /></button>
+        <button className="rail-btn" type="button" onClick={() => go(1)} disabled={active >= items.length - 1} aria-label="Keyingi"><ChevronDown size={22} /></button>
+      </nav>
+      <div className="shorts-feed" ref={box}>
       {error && <div className="notice error"><p>{error}</p><button className="btn ghost" onClick={next ? loadMore : reload}>Qayta urinish</button></div>}
       {!error && loading && items.length === 0 && <p className="muted shorts-msg">Shorts yuklanmoqda...</p>}
       {!loading && !error && items.length === 0 && <p className="muted shorts-msg">Hozircha shorts topilmadi.</p>}
@@ -168,30 +197,18 @@ export default function Shorts() {
         <Short
           key={`${refreshKey}-${v.id}`}
           v={v}
+          index={i}
+          registerSlide={registerSlide}
           active={i === active}
-          muted={muted}
-          onToggleMute={toggleMute}
+          muted={i !== active || muted}
+          onToggleMute={i === active ? toggleMute : undefined}
           onComments={setDrawer}
           extraComments={delta[v.id]}
-          setRef={(el) => { nodes.current[i] = el; if (el) el.dataset.i = i; }}
           iframeRef={frame}
-          onLoad={onLoad}
+          onLoad={i === active ? onLoad : undefined}
         />
       ))}
-      {loading && items.length > 0 && <p className="muted shorts-loading">Keyingi Shorts yuklanmoqda...</p>}
-      {next && !loading && !error && (
-        <div className="shorts-more">
-          <button className="btn ghost" onClick={loadMore}>Yana Shorts yuklash</button>
-        </div>
-      )}
-
-      {items.length > 0 && (
-        <div className="short-nav">
-          <button className="rail-btn" onClick={() => go(-1)} disabled={active === 0} aria-label="Oldingi"><ChevronUp size={22} /></button>
-          <button className="rail-btn" onClick={() => go(1)} disabled={active >= items.length - 1} aria-label="Keyingi"><ChevronDown size={22} /></button>
-        </div>
-      )}
-
+    </div>
       {drawer && (
         <aside className="drawer">
           <div className="drawer-head">

@@ -98,6 +98,7 @@ const norm = (v, full = false) => ({
   id: v.id,
   title: v.snippet.title,
   channelId: v.snippet.channelId,
+  categoryId: v.snippet.categoryId || "",
   channelTitle: v.snippet.channelTitle,
   thumb: v.snippet.thumbnails?.high?.url || v.snippet.thumbnails?.medium?.url || v.snippet.thumbnails?.default?.url || "",
   publishedAt: v.snippet.publishedAt,
@@ -165,12 +166,12 @@ async function getChannelUploads(id, pageToken) {
   return { items: attachChannelAvatars(items, new Map([[id, channelMetadata(channel)]])), nextPageToken: page.nextPageToken || null };
 }
 
-async function trending({ pageToken } = {}) {
+async function trending({ pageToken, limit = 12, categoryId } = {}) {
   const regions = [process.env.YOUTUBE_REGION === "UZ" ? "US" : (process.env.YOUTUBE_REGION || "US")];
   let lastErr;
   for (const regionCode of regions) {
     try {
-      const d = await yt("videos", { part: "snippet,contentDetails,statistics", chart: "mostPopular", regionCode, maxResults: 12, pageToken });
+      const d = await yt("videos", { part: "snippet,contentDetails,statistics", chart: "mostPopular", regionCode, maxResults: limit, videoCategoryId: categoryId, pageToken });
       if (d.items?.length) {
         return {
           items: await addChannelAvatars(d.items.map((v) => norm(v))),
@@ -209,7 +210,7 @@ function seededShuffle(items, seedValue) {
 
 async function search({ q, pageToken, channelId, order, shorts, limit, refresh, refreshSeed, publishedAfter } = {}) {
   const d = await yt("search", {
-    part: "snippet", type: "video", maxResults: shorts ? Math.min(50, Math.max(1, Number(limit) || 50)) : 12, q, pageToken, channelId, order: shorts ? (refresh ? "relevance" : "date") : order,
+    part: "snippet", type: "video", maxResults: Math.min(50, Math.max(1, Number(limit) || (shorts ? 50 : 12))), q, pageToken, channelId, order: shorts ? (order || (refresh ? "relevance" : "date")) : order,
     videoEmbeddable: "true", safeSearch: "moderate", videoDuration: shorts ? "short" : undefined, publishedAfter
   }, shorts ? SHORTS_TTL : TTL);
   const ids = (d.items || []).map((i) => i.id?.videoId).filter(Boolean);
@@ -218,7 +219,11 @@ async function search({ q, pageToken, channelId, order, shorts, limit, refresh, 
     details(ids),
     getChannelAvatarMap(channelIds),
   ]);
-  if (shorts) items = items.filter((v) => v.duration > 0 && v.duration <= 180);
+  if (shorts) {
+    const descriptions = new Map((d.items || []).map((item) => [item.id?.videoId, (item.snippet?.description || "").trim().slice(0, 180)]));
+    items = items.filter((v) => v.duration > 0 && v.duration <= 180)
+      .map((v) => ({ ...v, description: descriptions.get(v.id) || "" }));
+  }
   if (shorts && refresh && !pageToken) items = seededShuffle(items, refreshSeed);
   return { items: attachChannelAvatars(items, channels), nextPageToken: d.nextPageToken || null };
 }

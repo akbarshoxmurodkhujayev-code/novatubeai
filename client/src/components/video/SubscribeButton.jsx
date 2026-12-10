@@ -22,16 +22,11 @@ export default function SubscribeButton({ channelId, channelTitle, channelAvatar
 
   return (
     <span className={`subscribe-control ${small ? "subscribe-control-short" : ""}`}>
-      <button type="button" className={`sub-btn ${subscribed ? "on" : ""} ${small ? "small" : ""}`} onClick={click} disabled={busy || !channelId}>
+      <button type="button" className={`sub-btn ${subscribed ? "on" : ""} ${small ? "small" : ""}`} onClick={click} aria-pressed={subscribed} disabled={busy || !channelId}>
         {busy ? (
           "Kutilmoqda..."
         ) : (
-          <>
-            <span className="sub-btn-desktop">
-              {subscribed ? "Obuna ✓" : "Obuna bo'lish"}
-            </span>
-            {small && <span className="sub-btn-mobile">{subscribed ? "Obuna ✓" : "Obuna"}</span>}
-          </>
+          <span>{subscribed ? "Obuna bo‘lingan" : "Obuna bo‘lish"}</span>
         )}
       </button>
       {error && <span className="action-error" role="alert">{error}</span>}

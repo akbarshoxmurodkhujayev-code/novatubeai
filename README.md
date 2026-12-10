@@ -39,6 +39,10 @@ Yangi hisobning username’i ism yoki taxallusdan avtomatik yaratiladi. Shu user
 - Admin panel (/admin): statistika, foydalanuvchilar, izohlar moderatsiyasi
 
 ## Eslatma
+Bosh sahifa va Shorts `/api/yt/feed/:kind` orqali umumiy nomzodlar to‘plamidan foydalanadi. Bosh sahifa uchun ommabop videolar va bir nechta kategoriyalar, Shorts uchun uchta mavzu olinadi. To‘plam yetarli bo‘lmasa, mavjud keyingi sahifa tokeni bilan bitta qo‘shimcha sahifa olinadi. Bosh sahifaning umumiy keshi 15 daqiqa, tanlangan mavzular keshi 60 daqiqa, Shorts keshi 2 soat amal qiladi. Har bir to‘plam uchun parallel upstream so‘rovlar birlashtiriladi. YouTube kvota yoki tarmoq xatosi bo‘lsa, mavjud to‘plam vaqtincha ishlatiladi.
+
+Brauzer Bosh sahifa va Shorts uchun oxirgi 200 ta ko‘rsatilgan video ID’sini sessiyada alohida saqlaydi. Yangilashda avval yangi ID’lar, yetishmasa avvalroq ko‘rsatilgan ID’lar tanlanadi. Navbat kanallar va kategoriyalarni aralashtiradi, obuna bo‘lingan kanallarga biroz ustunlik beradi. Brauzer fokusga qaytganda oqim yangilanmaydi.
+
 YouTube qidiruvi alohida kunlik kvotaga ega. Server qidiruv natijalarini 10 daqiqa, Shorts qidiruvini 5 daqiqa va jonli statistikani 60 soniya keshlaydi. Kanal lentasi va video sahifasidagi shu kanal videolari YouTube yuklamalar ro‘yxatidan olinadi.
 
 ## Production muhiti

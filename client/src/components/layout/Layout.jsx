@@ -114,7 +114,7 @@ export default function Layout() {
   });
 
   return (
-    <div className={`nova-home ${collapsed ? "sidebar-collapsed" : ""}`}>
+    <div className={`nova-home${collapsed ? " sidebar-collapsed" : ""}${location.pathname === "/shorts" ? " nova-home--shorts" : ""}`}>
       <Header onMenu={toggleSidebar} />
       <Sidebar collapsed={collapsed} />
       <main className="nova-content">

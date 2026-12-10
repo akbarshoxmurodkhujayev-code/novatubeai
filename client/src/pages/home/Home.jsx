@@ -1,15 +1,16 @@
 import { useEffect, useRef, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { useSelector } from "react-redux";
-import { ChevronRight, Sparkles, Zap } from "lucide-react";
-import useYT from "../../hooks/useYT";
+import { ChevronRight, RefreshCw, Sparkles, Zap } from "lucide-react";
+import useSmartFeed from "../../hooks/useSmartFeed";
+import useFeedPull from "../../hooks/useFeedPull";
 import VideoGrid from "../../components/video/VideoGrid";
 import Button from "../../components/common/Button";
 
 const chips = [
-  { label: "Hammasi" }, { label: "Musiqa", q: "musiqa" }, { label: "O'yinlar", q: "gaming o'yin" },
-  { label: "Sport", q: "sport" }, { label: "Texnologiya", q: "texnologiya yangiliklari" },
-  { label: "Ta'lim", q: "ta'lim darslik" }, { label: "Kino", q: "kino treyler" }, { label: "Sayohat", q: "sayohat vlog" }
+  { label: "Hammasi", topic: "" }, { label: "Musiqa", topic: "music" }, { label: "O'yinlar", topic: "gaming" },
+  { label: "Sport", topic: "sports" }, { label: "Texnologiya", topic: "tech" },
+  { label: "Ta'lim", topic: "learning" }, { label: "Kino", topic: "film" }, { label: "Sayohat", topic: "travel" }
 ];
 
 export default function Home() {
@@ -18,13 +19,10 @@ export default function Home() {
   const [cat, setCat] = useState(chips[0]);
   const [ask, setAsk] = useState("");
   const [shortsVisible, setShortsVisible] = useState(false);
-  const pullStart = useRef(0);
-  const pullDistanceRef = useRef(0);
-  const refreshingRef = useRef(false);
   const shortsSectionRef = useRef(null);
-  const feed = useYT(cat.q ? "/yt/search" : "/yt/trending", cat.q ? { q: cat.q } : {});
-  const shortsFeed = useYT("/yt/shorts", { limit: 8 }, shortsVisible);
-  const reloadFeed = feed.reload;
+  const feed = useSmartFeed("home", { topic: cat.topic });
+  const shortsFeed = useSmartFeed("shorts", { enabled: shortsVisible, preview: true });
+  useFeedPull(feed.reload);
 
   useEffect(() => {
     const section = shortsSectionRef.current;
@@ -37,37 +35,6 @@ export default function Home() {
     observer.observe(section);
     return () => observer.disconnect();
   }, [feed.items.length, shortsVisible]);
-
-  useEffect(() => {
-    const onTouchStart = (event) => {
-      if (window.scrollY <= 0) pullStart.current = event.touches[0].clientY;
-    };
-    const onTouchMove = (event) => {
-      if (!pullStart.current || window.scrollY > 0 || refreshingRef.current) return;
-      const distance = Math.max(0, Math.min(90, event.touches[0].clientY - pullStart.current));
-      pullDistanceRef.current = distance;
-    };
-    const onTouchEnd = () => {
-      if (pullStart.current && pullDistanceRef.current >= 70 && !refreshingRef.current) {
-        refreshingRef.current = true;
-        reloadFeed();
-        window.setTimeout(() => {
-          refreshingRef.current = false;
-          pullDistanceRef.current = 0;
-        }, 900);
-      }
-      pullStart.current = 0;
-      pullDistanceRef.current = 0;
-    };
-    window.addEventListener("touchstart", onTouchStart, { passive: true });
-    window.addEventListener("touchmove", onTouchMove, { passive: true });
-    window.addEventListener("touchend", onTouchEnd, { passive: true });
-    return () => {
-      window.removeEventListener("touchstart", onTouchStart);
-      window.removeEventListener("touchmove", onTouchMove);
-      window.removeEventListener("touchend", onTouchEnd);
-    };
-  }, [reloadFeed]);
 
   const submit = (e) => {
     e.preventDefault();
@@ -99,7 +66,7 @@ export default function Home() {
     <>
       <section className="hero">
         <div>
-          <p className="hero-kicker"><span className="hero-kicker-dot" /> NEWTUBE AI / VIDEO DISCOVERY</p>
+          <p className="hero-kicker"><span className="hero-kicker-dot" /> NEWTUBE AI / VIDEOLARNI KASHF ETISH</p>
           <h1>Videoni tomosha qiling.<br /><em>Yangi g‘oyalarni kashf eting.</em></h1>
           <p className="hero-description">Salom, {user?.name}. Sevimli videolaringiz va aqlli yordamchi — bitta qoramtir, sokin makonda.</p>
           <form onSubmit={submit} className="hero-ask">
@@ -114,11 +81,12 @@ export default function Home() {
           <div className="hero-core"><span className="hero-core-mark">N</span></div>
           <div className="hero-satellite hero-satellite-one">▶</div>
           <div className="hero-satellite hero-satellite-two"><Sparkles size={17} /></div>
-          <div className="hero-visual-caption"><i /> DISCOVER SOMETHING NEW</div>
+          <div className="hero-visual-caption"><i /> YANGI VIDEOLARNI TOPING</div>
         </div>
       </section>
 
       <div className="chips">
+        <Button variant="filter" onClick={feed.reload} disabled={feed.loading}><RefreshCw size={15} /> Yangilash</Button>
         {chips.map((c) => (
           <Button key={c.label} variant="filter" className={c.label === cat.label ? "on" : ""} onClick={() => setCat(c)}>{c.label}</Button>
         ))}
