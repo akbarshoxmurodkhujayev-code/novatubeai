@@ -118,7 +118,7 @@ export default function Layout() {
 
   return (
     <div className={`nova-home${collapsed ? " sidebar-collapsed" : ""}${location.pathname === "/shorts" ? " nova-home--shorts" : ""}`}>
-      <Header onMenu={toggleSidebar} />
+      <Header onMenu={toggleSidebar} shorts={location.pathname === "/shorts"} />
       <Sidebar collapsed={collapsed} />
       <main className="nova-content">
         <Suspense fallback={<p className="muted" role="status">Sahifa yuklanmoqda…</p>}>

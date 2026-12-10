@@ -1,12 +1,45 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { useDispatch, useSelector } from "react-redux";
-import { LogOut, Menu, Search, Sparkles } from "lucide-react";
+import { LogOut, Menu, Search, Sparkles, X } from "lucide-react";
 import { logoutUser } from "../../redux/slices/authSlice";
 import Button from "../common/Button";
 import BrandLogo from "../common/BrandLogo";
 
-export default function Header({ onMenu }) {
+function ShortsHeader({ onSearch }) {
+  const [open, setOpen] = useState(false);
+  const [query, setQuery] = useState("");
+  const restoreFocus = useRef(false);
+  function closeSearch() {
+    restoreFocus.current = true;
+    setOpen(false);
+  }
+  function bindSearchButton(button) {
+    if (button && restoreFocus.current) {
+      restoreFocus.current = false;
+      button.focus();
+    }
+  }
+  return (
+    <header className="shorts-mobile-header">
+      {open ? (
+        <form role="search" onSubmit={(event) => { event.preventDefault(); onSearch(query); }} onKeyDown={(event) => { if (event.key === "Escape") closeSearch(); }}>
+          <input autoFocus value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Videolarni qidiring" aria-label="Qidiruv" />
+          <button type="submit" aria-label="Qidirish"><Search size={20} /></button>
+          <button type="button" onClick={closeSearch} aria-label="Qidiruvni yopish"><X size={20} /></button>
+        </form>
+      ) : (
+        <>
+          <Link to="/" className="shorts-mobile-brand" aria-label="NovaTube AI, asosiy sahifa"><BrandLogo compact /></Link>
+          <h1>Shorts</h1>
+          <button ref={bindSearchButton} type="button" aria-label="Qidiruvni ochish" onClick={() => setOpen(true)}><Search size={21} /></button>
+        </>
+      )}
+    </header>
+  );
+}
+
+export default function Header({ onMenu, shorts }) {
   const dispatch = useDispatch();
   const navigate = useNavigate();
   const { user } = useSelector((s) => s.auth);
@@ -15,9 +48,12 @@ export default function Header({ onMenu }) {
 
   const avatarSrc = user?.avatar || "";
 
-  const search = (e) => {
-    e.preventDefault();
-    if (q.trim()) navigate(`/search?q=${encodeURIComponent(q.trim())}`);
+  const openResults = (query) => {
+    if (query.trim()) navigate(`/search?q=${encodeURIComponent(query.trim())}`);
+  };
+  const search = (event) => {
+    event.preventDefault();
+    openResults(q);
   };
 
   const logout = async () => {
@@ -26,7 +62,9 @@ export default function Header({ onMenu }) {
   };
 
   return (
-    <header className="nova-header">
+    <>
+      {shorts && <ShortsHeader onSearch={openResults} />}
+      <header className="nova-header">
       <Button variant="icon" className="icon-btn menu-btn" onClick={onMenu} aria-label="Yon menyuni ochish/yopish"><Menu size={19} /></Button>
       <Link to="/" className="logo">
         <BrandLogo />
@@ -47,6 +85,7 @@ export default function Header({ onMenu }) {
         </Link>
         <Button variant="icon" className="icon-btn" onClick={logout} aria-label="Chiqish" title="Chiqish"><LogOut size={18} /></Button>
       </div>
-    </header>
+      </header>
+    </>
   );
 }

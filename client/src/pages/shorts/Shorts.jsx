@@ -14,29 +14,9 @@ import CountDisplay from "../../components/video/CountDisplay";
 import useYTStats from "../../hooks/useYTStats";
 import { combineCounts } from "../../utils/format";
 import { recordWatchedVideo } from "../../utils/watchHistory";
+import ShortPlayer from "./ShortPlayer";
 
-const src = (id) =>
-  `https://www.youtube.com/embed/${id}?autoplay=1&mute=1&loop=1&playlist=${id}&controls=1&rel=0&playsinline=1&enablejsapi=1&origin=${encodeURIComponent(window.location.origin)}`;
-
-function ShortPlayer({ stage, video, iframeRef, onLoad }) {
-  const [visible, setVisible] = useState(false);
-  useEffect(() => {
-    const observer = new IntersectionObserver(([entry]) => {
-      if (entry.intersectionRatio <= 0.5) return;
-      setVisible(true);
-      observer.disconnect();
-    }, { threshold: 0.51 });
-    if (stage.current) observer.observe(stage.current);
-    return () => observer.disconnect();
-  }, [stage]);
-
-  return visible
-    ? <iframe ref={iframeRef} src={src(video.id)} title={video.title} onLoad={onLoad}
-      allow="autoplay; encrypted-media; picture-in-picture; fullscreen" referrerPolicy="strict-origin-when-cross-origin" />
-    : <img src={video.thumb} alt="" loading="lazy" />;
-}
-
-const Short = memo(function Short({ v, index, registerSlide, active, commentsOpen, muted, onToggleMute, onComments, extraComments, iframeRef, onLoad }) {
+const Short = memo(function Short({ v, index, registerSlide, active, nearby, commentsOpen, muted, mutedRef, onToggleMute, onComments, extraComments, playerRef, playback }) {
   const stage = useRef(null);
   const setNode = useCallback((element) => registerSlide(index, element), [registerSlide, index]);
   const { meta, toggleLike, error: socialError, liking } = useVideoMeta(v.id, active);
@@ -51,10 +31,10 @@ const Short = memo(function Short({ v, index, registerSlide, active, commentsOpe
   const closeShare = useCallback(() => setShareOpen(false), []);
 
   return (
-    <section className="short" ref={setNode} data-id={v.id}>
+    <section className="short" ref={setNode} data-id={v.id} inert={!active}>
       <div className="short-stage" ref={stage}>
-        {active && !commentsOpen && !shareOpen ? <ShortPlayer stage={stage} video={v} iframeRef={iframeRef} onLoad={onLoad} />
-          : <img src={v.thumb} alt="" loading="lazy" />}
+        {active && !commentsOpen && !shareOpen ? <ShortPlayer stage={stage} video={v} playerRef={playerRef} mutedRef={mutedRef} playback={playback} />
+          : <img src={v.thumb} alt="" loading={nearby ? "eager" : "lazy"} decoding="async" />}
       </div>
       <div className="short-info">
           <div className="row">
@@ -87,7 +67,7 @@ const Short = memo(function Short({ v, index, registerSlide, active, commentsOpe
           {muted ? <VolumeX size={22} /> : <Volume2 size={22} />}
         </button>
       </div>
-      {shareOpen && <ShareDialog open url={`${window.location.origin}/watch/${v.id}`} title={v.title} onClose={closeShare} />}
+      {active && shareOpen && <ShareDialog open url={`${window.location.origin}/watch/${v.id}`} title={v.title} onClose={closeShare} />}
     </section>
   );
 });
@@ -103,8 +83,9 @@ export default function Shorts() {
   const box = useRef(null);
   const nodes = useRef([]);
   const registerSlide = useCallback((index, element) => { nodes.current[index] = element; }, []);
-  const frame = useRef(null);
-  const restoreSound = useRef(null);
+  const playerRef = useRef(null);
+  const mutedRef = useRef(true);
+  const playback = useRef(new Map());
   const activeVideo = items[active];
   useFeedPull(reload, box, Boolean(drawer));
 
@@ -157,7 +138,8 @@ export default function Shorts() {
 
   useEffect(() => {
     const onKey = (e) => {
-      if (drawer || e.target.closest?.("input, textarea, select, [contenteditable=true]")) return;
+      if (drawer || document.body.classList.contains("share-dialog-open") ||
+          e.target.closest?.("input, textarea, select, [contenteditable=true]")) return;
       if (e.key === "ArrowDown") { e.preventDefault(); go(1); }
       if (e.key === "ArrowUp") { e.preventDefault(); go(-1); }
     };
@@ -165,23 +147,14 @@ export default function Shorts() {
     return () => window.removeEventListener("keydown", onKey);
   }, [drawer, go]);
 
-  const command = useCallback((func) =>
-    frame.current?.contentWindow?.postMessage(JSON.stringify({ event: "command", func, args: [] }), "https://www.youtube.com"), []);
-
   const toggleMute = useCallback(() => {
-    command(muted ? "unMute" : "mute");
-    setMuted(!muted);
-  }, [command, muted]);
-
-  useEffect(() => () => window.clearTimeout(restoreSound.current), []);
-
-  const onLoad = () => {
-    window.clearTimeout(restoreSound.current);
-    const player = frame.current;
-    if (!muted) restoreSound.current = window.setTimeout(() => {
-      if (frame.current === player) command("unMute");
-    }, 600);
-  };
+    const player = playerRef.current;
+    const nextMute = !(player ? player.isMuted() : mutedRef.current);
+    if (nextMute) player?.mute();
+    else player?.unMute();
+    mutedRef.current = nextMute;
+    setMuted(nextMute);
+  }, []);
 
   return (
     <div className="shorts-viewport">
@@ -201,13 +174,15 @@ export default function Shorts() {
           index={i}
           registerSlide={registerSlide}
           active={i === active}
+          nearby={Math.abs(i - active) <= 1}
           commentsOpen={i === active && Boolean(drawer)}
           muted={i !== active || muted}
           onToggleMute={i === active ? toggleMute : undefined}
           onComments={setDrawer}
           extraComments={delta[v.id]}
-          iframeRef={frame}
-          onLoad={i === active ? onLoad : undefined}
+          playerRef={playerRef}
+          mutedRef={mutedRef}
+          playback={playback}
         />
       ))}
     </div>
