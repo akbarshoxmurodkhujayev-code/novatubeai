@@ -14,7 +14,7 @@ export async function getWatchHistory(signal) {
 }
 
 export function recordWatchedVideo(video, userId, signal) {
-  if (!isVideoLibraryOwner(userId) || !/^[\w-]{11}$/.test(video?.id || "")) return;
+  if (!isVideoLibraryOwner(userId) || !/^(?:[\w-]{11}|native-[a-f0-9]{24})$/.test(video?.id || "")) return;
   const { id, title, channelId, channelTitle, channelAvatar, thumb, duration, views, publishedAt } = video;
   void api.post(path, { id, title, channelId, channelTitle, channelAvatar, thumb, duration, views, publishedAt },
     { signal, headers: { "X-Expected-Account": userId } }).catch(() => {});

@@ -1,6 +1,8 @@
 const Like = require("../models/Like");
 const Comment = require("../models/Comment");
 const Subscription = require("../models/Subscription");
+const NativeShort = require("../models/NativeShort");
+const { nativeId, published } = require("../services/nativeShorts");
 
 const fail = (res, code, message) => res.status(code).json({ success: false, message });
 
@@ -88,12 +90,19 @@ exports.mySubscriptions = async (req, res) => {
 
 exports.toggleSubscription = async (req, res) => {
   const channelId = String(req.body.channelId || "");
-  const channelTitle = String(req.body.channelTitle || "").slice(0, 120);
-  const channelAvatar = String(req.body.channelAvatar || "").slice(0, 1000);
-  if (!/^UC[\w-]{22}$/.test(channelId)) return fail(res, 400, "Noto'g'ri kanal ID");
-  if (channelAvatar && !/^https?:\/\//i.test(channelAvatar)) return fail(res, 400, "Noto'g'ri kanal rasmi");
+  let channelTitle = String(req.body.channelTitle || "").slice(0, 120);
+  let channelAvatar = String(req.body.channelAvatar || "").slice(0, 1000);
+  const creator = nativeId.exec(channelId);
+  if (!creator && !/^UC[\w-]{22}$/.test(channelId)) return fail(res, 400, "Noto'g'ri kanal ID");
+  if (!creator && channelAvatar && !/^https?:\/\//i.test(channelAvatar)) return fail(res, 400, "Noto'g'ri kanal rasmi");
   const removed = await Subscription.findOneAndDelete({ user: req.user._id, channelId });
   if (removed) return res.json({ success: true, subscribed: false });
+  if (creator) {
+    const clip = await NativeShort.findOne({ ownerId: creator[1], ...published }).populate("ownerId", "name avatar").lean();
+    if (!clip?.ownerId) return fail(res, 404, "Kanal topilmadi.");
+    channelTitle = clip.ownerId.name;
+    channelAvatar = clip.ownerId.avatar || "";
+  }
   try {
     await Subscription.create({ user: req.user._id, channelId, channelTitle, channelAvatar });
   } catch (e) { if (e.code !== 11000) throw e; }

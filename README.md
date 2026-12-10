@@ -67,6 +67,18 @@ OpenRouter chat javoblarini oqimda yuboradi. Anthropic bilan ayni chat javobi ta
 
 Render xizmatining **Environment** bo‘limida `BREVO_API_KEY` uchun Brevo API kalitini va `EMAIL_FROM` uchun o‘sha Brevo hisobidagi tasdiqlangan yuboruvchini kiriting. `EMAIL_FROM` oddiy email yoki `NewTube AI <sender@example.com>` shaklida bo‘lishi mumkin. `CLIENT_URL` ro‘yxatiga `https://novatubeai.netlify.app` originini kiriting. Ilova xatlarni Brevo Transactional API’ga HTTPS orqali yuboradi va javob uchun 15 soniya kutadi. Avvalgi `SMTP_*` qiymatlari ishlatilmaydi.
 
+### Mahalliy Shorts va Cloudinary
+
+Mahalliy Shorts uchun alohida Cloudinary product environment va shu muhitning API kalitlari kerak. Free rejasida 25 oylik kredit saqlash, uzatish va transformatsiyalar o‘rtasida ishlatiladi. Ilova limiti 25 MiB va 180 soniya. Bir muhitda 48 ta joy ajratiladi, bunga qoralama, tekshirilayotgan va o‘chirilishi kutilayotgan videolar ham kiradi. Har administrator uchun bir soatda 6 ta yuklash ruxsati beriladi. [Cloudinary narxlari](https://cloudinary.com/pricing)
+
+1. Cloudinary’da alohida sinov muhitini va **Signed** upload preset’ni yarating. Faqat MP4 formatini ruxsat eting. Preset’da tashqi manbadan avtomatik yuklash, unsigned preset, avtomatik ommaviy nashr yoki kiruvchi transformatsiyani yoqmang. Ilova serveri maxsus public ID, `authenticated` turi va `overwrite=false` ni imzolaydi.
+2. Sinov Render xizmatining **Environment** bo‘limiga `CLOUDINARY_CLOUD_NAME`, `CLOUDINARY_API_KEY`, `CLOUDINARY_API_SECRET` va `CLOUDINARY_NATIVE_SHORTS_PRESET` ni kiriting. Bu o‘zgaruvchilar faqat backend uchun. MongoDB foydalanuvchisiga `nativeshorts` kolleksiyasi va indekslarini yaratish huquqi kerak. Netlify build muhitiga kalit qo‘shish talab etilmaydi.
+3. Administrator panelida **Mahalliy Shorts** orqali portret MP4 (H.264, ovoz mavjud bo‘lsa AAC) ni qoralamaga yuklang. O‘zingizga tegishli yoki litsenziyalangan faylni tanlang. Litsenziya matni muallif ko‘rsatishni talab qilsa, tavsifga kreditni kiriting. Xotiradagi format, kodek, hajm, davomiylik va o‘lcham server tomonidan tekshiriladi. Qoralamani ko‘rib, nashr qiling.
+4. Sinov brauzerlarida Cloudinary’dan to‘g‘ridan-to‘g‘ri yuklashni, admin qoralama ko‘rishini, oddiy foydalanuvchi ijrosini, mobil Safari va Chrome’da ijro hamda Range so‘rovlarini tekshiring. Qoralamaga qaytarish yangi media havolalari berilishini to‘xtatadi. Oldin berilgan havola 30 daqiqagacha amal qilishi mumkin. Yuklash ruxsati tugashidan oldingi o‘chirish videoni darhol yashiradi. Cloudinary’dan o‘chirish uchun ruxsat muddati tugagach amalni takrorlang. Joy faqat Cloudinary o‘chirishni tasdiqlagach bo‘shaydi.
+5. Sinov muvaffaqiyatli yakunlangach, shu konfiguratsiyani production uchun alohida Cloudinary muhitida qo‘llang. Sozlamalar kiritilmagan holda Shorts odatdagidek rasmiy YouTube pleyeriga o‘tadi. Mahalliy videolar mavjud bo‘lsa, ular asosiy rejimda chiqadi. YouTube rejimi `/shorts?mode=youtube` manzilida ochiladi.
+
+Bu versiyada vaqtinchalik imzolangan MP4 havolalari ishlatiladi. Ular CDN’da keshlanmaydi va Cloudinary hisobida yuqoriroq trafik sarflashi mumkin. HLS/DASH yoqilmagan. [Cloudinary media himoyasi](https://cloudinary.com/documentation/control_access_to_media)
+
 ### Video tarixi va eski yozuvlar
 
 Backend ishga tushganda `videoarchives` kolleksiyasi va indekslari tayyorlanadi. MongoDB 5.0 yoki yangiroq versiyasi hamda ilova bazasida yozish, kolleksiya va indeks yaratish huquqi kerak. `expiresAt` indeksi faqat video tarixi hujjatlariga qo‘llanadi. API muddati tugagan yozuvlarni TTL tozalash vaqtidan qat’i nazar chiqarib tashlaydi.

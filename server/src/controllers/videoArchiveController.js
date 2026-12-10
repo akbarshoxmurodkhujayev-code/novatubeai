@@ -1,5 +1,6 @@
 const { z } = require("zod");
 const VideoArchive = require("../models/VideoArchive");
+const { nativeId, findPublished, shapeNative } = require("../services/nativeShorts");
 
 const text = (max) => z.string().trim().max(max).optional();
 const image = z.string().max(1000).refine((value) => /^https:\/\//i.test(value) || value === "").optional();
@@ -26,9 +27,17 @@ exports.list = async (req, res) => {
 };
 
 exports.record = async (req, res) => {
-  const parsed = videoInput.safeParse(req.body);
-  if (!parsed.success) return res.status(400).json({ success: false, message: "Video ma’lumotlari yaroqsiz." });
-  const video = parsed.data;
+  const id = typeof req.body?.id === "string" ? nativeId.exec(req.body.id) : null;
+  let video;
+  if (id) {
+    const clip = await findPublished(id[1]);
+    if (!clip) return res.status(404).json({ success: false, message: "Video topilmadi." });
+    video = shapeNative(clip);
+  } else {
+    const parsed = videoInput.safeParse(req.body);
+    if (!parsed.success) return res.status(400).json({ success: false, message: "Video ma’lumotlari yaroqsiz." });
+    video = parsed.data;
+  }
   const filter = { user: req.user._id, videoId: video.id };
   const update = [{ $set: {
     video: { $literal: video },

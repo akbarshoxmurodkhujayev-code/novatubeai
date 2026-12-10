@@ -1,7 +1,15 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useSyncExternalStore } from "react";
 import { loadShortsPlayerApi } from "./shortsPlayerApi";
 
-export default function ShortPlayer({ stage, video, playerRef, mutedRef, playback }) {
+const mobile = () => window.matchMedia("(max-width: 800px)");
+function subscribe(listener) {
+  const query = mobile();
+  query.addEventListener("change", listener);
+  return () => query.removeEventListener("change", listener);
+}
+
+export default function ShortPlayer({ stage, video, playerRef, mutedRef, playback, onPlaybackState }) {
+  const compact = useSyncExternalStore(subscribe, () => mobile().matches);
   const host = useRef(null);
 
   useEffect(() => {
@@ -36,18 +44,19 @@ export default function ShortPlayer({ stage, video, playerRef, mutedRef, playbac
       }
       if (!visible) return;
 
-      // Keep a real embed with native controls available while the API loads.
       const url = new URL("https://www.youtube.com/embed/" + video.id);
       url.search = new URLSearchParams({
         enablejsapi: "1", origin: window.location.origin, playsinline: "1",
-        controls: "1", loop: "1", playlist: video.id, hl: "uz",
+        controls: compact ? "0" : "1", ...(compact ? { fs: "0" } : {}),
+        loop: "1", playlist: video.id, hl: "uz",
         ...(saved?.seconds >= 1 ? { start: String(Math.floor(saved.seconds)) } : {})
       });
       iframe = document.createElement("iframe");
       iframe.src = url.href;
       iframe.title = video.title;
-      iframe.allow = "autoplay; encrypted-media; picture-in-picture; fullscreen";
-      iframe.allowFullscreen = true;
+      iframe.allow = compact ? "autoplay; encrypted-media; picture-in-picture"
+        : "autoplay; encrypted-media; picture-in-picture; fullscreen";
+      iframe.allowFullscreen = !compact;
       iframe.referrerPolicy = "strict-origin-when-cross-origin";
       container.append(iframe);
 
@@ -59,15 +68,22 @@ export default function ShortPlayer({ stage, video, playerRef, mutedRef, playbac
               if (disposed) return;
               ready = true;
               playerRef.current = target;
+              onPlaybackState(target.getPlayerState());
               if (mutedRef.current) target.mute();
               else target.unMute();
               if (saved?.paused) return;
               if (visible && !document.hidden) target.playVideo();
               else resumeOnReturn = true;
-            }
+            },
+            onStateChange({ data }) { if (!disposed) onPlaybackState(data); }
           }
         });
-      }).catch(() => { /* Native player controls remain available. */ });
+      }).catch(() => {
+        if (disposed || !compact) return;
+        // If the API script is unavailable, preserve access to playback in the embed.
+        url.searchParams.set("controls", "1");
+        iframe.src = url.href;
+      });
     }, { threshold: [0, 0.51] });
     if (stage.current) observer.observe(stage.current);
     document.addEventListener("visibilitychange", pauseWhenHidden);
@@ -85,10 +101,11 @@ export default function ShortPlayer({ stage, video, playerRef, mutedRef, playbac
         }
       }
       if (playerRef.current === player) playerRef.current = null;
+      onPlaybackState(null);
       player?.destroy();
       iframe?.remove();
     };
-  }, [mutedRef, playback, playerRef, stage, video.id, video.title]);
+  }, [compact, mutedRef, onPlaybackState, playback, playerRef, stage, video.id, video.title]);
 
   return <div className="short-player" ref={host} />;
 }

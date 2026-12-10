@@ -32,6 +32,7 @@ function ShortsHeader({ onSearch }) {
         <>
           <Link to="/" className="shorts-mobile-brand" aria-label="NovaTube AI, asosiy sahifa"><BrandLogo compact /></Link>
           <h1>Shorts</h1>
+          <Link className="short-mode-youtube" to="/shorts?mode=youtube">YouTube</Link>
           <button ref={bindSearchButton} type="button" aria-label="Qidiruvni ochish" onClick={() => setOpen(true)}><Search size={21} /></button>
         </>
       )}

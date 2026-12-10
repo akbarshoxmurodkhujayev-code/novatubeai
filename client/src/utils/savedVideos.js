@@ -7,7 +7,7 @@ const storageKey = (userId) => `${STORAGE_KEY}:${userId}`;
 const isValidVideo = (video) =>
   video
   && typeof video.id === "string"
-  && /^[\w-]{11}$/.test(video.id)
+  && /^(?:[\w-]{11}|native-[a-f0-9]{24})$/.test(video.id)
   && typeof video.title === "string";
 
 const readSavedVideos = (userId) => {

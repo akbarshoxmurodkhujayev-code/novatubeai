@@ -52,6 +52,7 @@ app.use("/api", cookieParser());
 const json = express.json({ limit: "32kb", inflate: false });
 app.use("/api/auth", require("./routes/authRoutes"));
 app.use("/api/admin", json, require("./routes/adminRoutes"));
+app.use("/api/native-shorts", json, require("./routes/nativeShortRoutes"));
 app.use("/api/yt", require("./routes/ytRoutes"));
 app.use("/api/social", json, require("./routes/socialRoutes"));
 app.use("/api/ai/conversations", require("./routes/aiConversationRoutes"));

@@ -2,6 +2,7 @@ import { NavLink } from "react-router-dom";
 import { useSelector } from "react-redux";
 import { Compass, History, Sparkles, Shield, User, Users, Zap } from "lucide-react";
 import ChannelAvatar from "../video/ChannelAvatar";
+import { channelPath } from "../../utils/shortPaths";
 
 const links = [
   ["/", "Bosh sahifa", "Asosiy", Compass],
@@ -34,7 +35,7 @@ export default function Sidebar() {
         <div className="side-subs">
           <h4>Obunalar</h4>
           {subs.slice(0, 8).map((s) => (
-            <NavLink key={s.channelId} to={`/channel/${s.channelId}`} className={cls}>
+            <NavLink key={s.channelId} to={channelPath(s.channelId)} className={cls}>
               <ChannelAvatar name={s.channelTitle} src={s.channelAvatar} />
               <span>{s.channelTitle || "Kanal"}</span>
             </NavLink>

@@ -114,6 +114,86 @@ test("real local MongoDB authentication and AI conversation ownership", { skip: 
   assert.equal((await (await send("/social/videos/" + video.id + "/meta", "GET", undefined, firstCookie)).json()).liked, true);
   assert.equal((await (await send("/social/subscriptions", "GET", undefined, firstCookie)).json()).subscriptions.length, 1);
 
+  await t.test("native Shorts upload, moderation, media and social ownership", async () => {
+    const NativeShort = require("../src/models/NativeShort");
+    const config = { CLOUDINARY_CLOUD_NAME: "test-cloud", CLOUDINARY_API_KEY: "test-key",
+      CLOUDINARY_API_SECRET: "test-secret-value", CLOUDINARY_NATIVE_SHORTS_PRESET: "test-preset" };
+    const upstream = global.fetch;
+    let valid = true;
+    let destroyed = false;
+    t.mock.method(global, "fetch", (input, options) => {
+      const url = new URL(input);
+      if (url.hostname !== "api.cloudinary.com") return upstream(input, options);
+      if (url.pathname.endsWith("/destroy")) {
+        destroyed = true;
+        return Promise.resolve(Response.json({ result: "ok" }));
+      }
+      assert.equal(options.redirect, "error");
+      const public_id = decodeURIComponent(url.pathname.split("/").at(-1));
+      return Promise.resolve(Response.json({ public_id, resource_type: "video", type: "authenticated", format: "mp4",
+        video: { codec: valid ? "h264" : "hevc" }, audio: { codec: "aac" },
+        bytes: 10000, duration: 17, width: 360, height: 640 }));
+    });
+    Object.assign(process.env, config);
+    try {
+      const root = "/native-shorts";
+      const upload = root + "/admin/uploads";
+      const payload = { title: "Tabiat lavhasi", rights: "owned", rightsConfirmed: true, bytes: 10000, hashtags: ["tabiat"] };
+      assert.equal((await send(upload, "POST", payload, firstCookie)).status, 403);
+      assert.equal((await send(upload, "POST", { ...payload, bytes: 99999999 }, adminCookie)).status, 400);
+      assert.equal((await send(upload, "POST", { ...payload, rightsConfirmed: false }, adminCookie)).status, 400);
+      assert.equal((await send(upload, "POST", { ...payload, rights: "licensed" }, adminCookie)).status, 400);
+      const issued = await send(upload, "POST", payload, adminCookie);
+      assert.equal(issued.status, 201);
+      const ticket = await issued.json();
+      assert.equal(ticket.fields.type, "authenticated");
+      assert.equal(ticket.fields.overwrite, "false");
+      assert.ok(!JSON.stringify(ticket).includes(config.CLOUDINARY_API_SECRET));
+      const id = ticket.id;
+      const manage = root + "/admin/videos/" + id;
+      const media = root + "/media/" + id;
+      const social = "/social/videos/native-" + id;
+      const otherEmail = "other-admin@example.test";
+      await User.create({ name: "Other Admin", email: otherEmail, password, role: "admin", isEmailVerified: true });
+      const otherAdmin = await login(otherEmail);
+      assert.equal((await send(manage + "/complete", "POST", {}, otherAdmin)).status, 404);
+      assert.equal((await send(manage + "/complete", "POST", {}, adminCookie)).status, 200);
+      assert.equal((await send(media + "?preview=1", "GET", undefined, otherAdmin)).status, 404);
+      assert.equal((await send(media + "?preview=1", "GET", undefined, adminCookie)).status, 200);
+      assert.equal((await send(media, "GET", undefined, firstCookie)).status, 404);
+      assert.equal((await send(social + "/like", "POST", {}, firstCookie)).status, 404);
+      assert.equal((await send(manage, "PATCH", { publish: true }, adminCookie)).status, 200);
+      const feed = await (await send(root + "/feed", "GET", undefined, firstCookie)).json();
+      assert.equal(feed.items[0].id, "native-" + id);
+      assert.equal(feed.items[0].mediaUrl, undefined);
+      const poster = await upstream(api + root + "/poster/" + id, { headers: { Cookie: firstCookie }, redirect: "manual" });
+      assert.equal(poster.status, 302);
+      assert.equal(new URL(poster.headers.get("location")).searchParams.get("format"), "jpg");
+      const ready = await send(media, "GET", undefined, firstCookie);
+      assert.equal(ready.headers.get("cache-control"), "no-store");
+      const delivery = new URL((await ready.json()).mediaUrl);
+      assert.equal(delivery.hostname, "api.cloudinary.com");
+      assert.equal(delivery.searchParams.get("type"), "authenticated");
+      assert.equal((await send(social + "/like", "POST", {}, firstCookie)).status, 200);
+      assert.equal((await send(social + "/comments", "POST", { text: "Sinov" }, firstCookie)).status, 201);
+      assert.equal((await send(archive, "POST", { id: "native-" + id, title: "Tampered" }, firstCookie)).status, 204);
+      assert.equal((await VideoArchive.findOne({ user: firstUser.id, videoId: "native-" + id })).video.title, payload.title);
+      assert.equal((await send("/social/subscriptions/toggle", "POST", { channelId: feed.items[0].channelId, channelTitle: "Fake" }, firstCookie)).status, 200);
+      valid = false;
+      const rejected = await (await send(upload, "POST", payload, adminCookie)).json();
+      assert.equal((await send(root + "/admin/videos/" + rejected.id + "/complete", "POST", {}, adminCookie)).status, 422);
+      assert.equal((await send(manage, "DELETE", undefined, otherAdmin)).status, 404);
+      assert.equal((await send(manage, "DELETE", undefined, adminCookie)).status, 409);
+      assert.equal((await send(media, "GET", undefined, firstCookie)).status, 404);
+      await NativeShort.updateOne({ _id: id }, { uploadExpiresAt: new Date(0) });
+      assert.equal((await send(manage, "DELETE", undefined, adminCookie)).status, 200);
+      assert.equal(destroyed, true);
+    } finally {
+      for (const key of Object.keys(config)) delete process.env[key];
+      global.fetch.mock.restore();
+    }
+  });
+
   const reset = createToken();
   await User.updateOne({ _id: firstUser._id }, { $set: { passwordResetToken: reset.hash, passwordResetExpires: expires } });
   const resetBody = { token: reset.token, password: newPassword, passwordConfirm: newPassword };
