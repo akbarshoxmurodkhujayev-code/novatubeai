@@ -20,7 +20,7 @@ function ProtectedRoute({ role }) {
   if (!user) return <Navigate to="/login" replace />;
   if (role && user.role !== role) return <Navigate to="/" replace />;
 
-  return <Outlet />;
+  return <Outlet key={user.id} />;
 }
 
 export default ProtectedRoute;

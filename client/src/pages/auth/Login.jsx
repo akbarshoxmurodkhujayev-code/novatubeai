@@ -38,7 +38,7 @@ function Login() {
     setGoogleLoading(true);
     try {
       await api.post("/auth/google", { credential });
-      const result = await dispatch(getMe({ refresh: true }));
+      const result = await dispatch(getMe({ refresh: true, announce: true }));
       if (!getMe.fulfilled.match(result) || !result.payload) {
         setToast("Sessiya saqlanmadi. Sahifani yangilab, qayta kiring.");
         return;

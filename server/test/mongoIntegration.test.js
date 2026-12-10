@@ -34,8 +34,9 @@ test("real local MongoDB authentication and AI conversation ownership", { skip: 
 
   const User = require("../src/models/User");
   const AIConversation = require("../src/models/AIConversation");
+  const VideoArchive = require("../src/models/VideoArchive");
   const app = require("../src/app");
-  await Promise.all([User.init(), AIConversation.init()]);
+  await Promise.all([User.init(), AIConversation.init(), VideoArchive.init()]);
   const server = app.listen(0, "127.0.0.1");
   await once(server, "listening");
   t.after(() => { server.closeAllConnections(); return new Promise((resolve) => server.close(resolve)); });
@@ -79,6 +80,39 @@ test("real local MongoDB authentication and AI conversation ownership", { skip: 
   const adminCookie = await login(adminEmail);
   assert.equal((await send("/admin/stats", "GET", undefined, firstCookie)).status, 403);
   assert.equal((await send("/admin/stats", "GET", undefined, adminCookie)).status, 200);
+
+  const video = { id: "owner-video", title: "A videosi" };
+  const archive = "/social/history";
+  const channelId = "UC" + "a".repeat(22);
+  assert.equal((await send(archive, "GET")).status, 401);
+  assert.equal((await send(archive, "POST", { ...video, viewedAt: new Date(0), expiresAt: new Date(0) }, firstCookie)).status, 204);
+  const stored = await VideoArchive.findOne({ user: firstUser._id, videoId: video.id }).lean();
+  const hour = 3_600_000;
+  assert.equal(stored.expiresAt - stored.viewedAt, 24 * hour);
+  assert.ok(Date.now() - stored.viewedAt.getTime() < 60_000);
+  assert.ok((await VideoArchive.collection.indexes()).some((index) => index.key.expiresAt === 1 && index.expireAfterSeconds === 0));
+  const timestamp = Date.now();
+  await VideoArchive.insertMany([23, 24, 96].map((age) => ({
+    user: firstUser._id, videoId: "age" + age, video: { id: "age" + age, title: "Age " + age },
+    viewedAt: new Date(timestamp - age * hour), expiresAt: new Date(timestamp + (24 - age) * hour)
+  })));
+  assert.equal((await send("/social/videos/" + video.id + "/like", "POST", {}, firstCookie)).status, 200);
+  assert.equal((await send("/social/subscriptions/toggle", "POST", { channelId }, firstCookie)).status, 200);
+  const logOut = await send("/auth/logout", "POST", {}, firstCookie);
+  assert.equal(logOut.status, 200);
+  assert.match(logOut.headers.get("set-cookie"), /Expires=Thu, 01 Jan 1970/);
+  const accountB = await login(secondEmail);
+  assert.deepEqual((await (await send(archive + "?userId=" + firstUser.id, "GET", undefined, accountB)).json()).items, []);
+  assert.equal((await send(archive + "/" + video.id, "DELETE", undefined, accountB)).status, 404);
+  assert.equal((await fetch(api + archive, { headers: { Cookie: accountB, "X-Expected-Account": firstUser.id } })).status, 409);
+  assert.equal((await (await send("/social/videos/" + video.id + "/meta", "GET", undefined, accountB)).json()).liked, false);
+  assert.deepEqual((await (await send("/social/subscriptions", "GET", undefined, accountB)).json()).subscriptions, []);
+  firstCookie = await login(firstEmail);
+  const again = await send(archive, "GET", undefined, firstCookie);
+  assert.equal(again.headers.get("cache-control"), "no-store");
+  assert.deepEqual((await again.json()).items.map(({ id }) => id), [video.id, "age23"]);
+  assert.equal((await (await send("/social/videos/" + video.id + "/meta", "GET", undefined, firstCookie)).json()).liked, true);
+  assert.equal((await (await send("/social/subscriptions", "GET", undefined, firstCookie)).json()).subscriptions.length, 1);
 
   const reset = createToken();
   await User.updateOne({ _id: firstUser._id }, { $set: { passwordResetToken: reset.hash, passwordResetExpires: expires } });

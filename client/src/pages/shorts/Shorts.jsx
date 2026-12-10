@@ -1,5 +1,5 @@
 import { memo, useCallback, useEffect, useRef, useState } from "react";
-import { ChevronDown, ChevronUp, Heart, MessageCircle, RefreshCw, Share2, Volume2, VolumeX, X } from "lucide-react";
+import { ChevronDown, ChevronUp, Heart, MessageCircle, Share2, Volume2, VolumeX, X } from "lucide-react";
 import { useSelector } from "react-redux";
 import useSmartFeed from "../../hooks/useSmartFeed";
 import useFeedPull from "../../hooks/useFeedPull";
@@ -36,7 +36,7 @@ function ShortPlayer({ stage, video, iframeRef, onLoad }) {
     : <img src={video.thumb} alt="" loading="lazy" />;
 }
 
-const Short = memo(function Short({ v, index, registerSlide, active, muted, onToggleMute, onComments, extraComments, iframeRef, onLoad }) {
+const Short = memo(function Short({ v, index, registerSlide, active, commentsOpen, muted, onToggleMute, onComments, extraComments, iframeRef, onLoad }) {
   const stage = useRef(null);
   const setNode = useCallback((element) => registerSlide(index, element), [registerSlide, index]);
   const { meta, toggleLike, error: socialError, liking } = useVideoMeta(v.id, active);
@@ -53,7 +53,7 @@ const Short = memo(function Short({ v, index, registerSlide, active, muted, onTo
   return (
     <section className="short" ref={setNode} data-id={v.id}>
       <div className="short-stage" ref={stage}>
-        {active ? <ShortPlayer stage={stage} video={v} iframeRef={iframeRef} onLoad={onLoad} />
+        {active && !commentsOpen && !shareOpen ? <ShortPlayer stage={stage} video={v} iframeRef={iframeRef} onLoad={onLoad} />
           : <img src={v.thumb} alt="" loading="lazy" />}
       </div>
       <div className="short-info">
@@ -81,8 +81,8 @@ const Short = memo(function Short({ v, index, registerSlide, active, muted, onTo
           <button className="rail-btn" onClick={() => onComments(v)} aria-label="Izohlar"><MessageCircle size={22} /></button>
           {active && <CountDisplay value={totalComments} label="Jami YouTube va NewTube izohlari" />}
         </div>
-        <button className="rail-btn" onClick={() => setShareOpen(true)} aria-label="Ulashish"><Share2 size={22} /></button>
         <OfflineSaveButton video={v} compact rail />
+        <button className="rail-btn" onClick={() => setShareOpen(true)} aria-label="Ulashish"><Share2 size={22} /></button>
         <button className="rail-btn" onClick={onToggleMute} disabled={!active} aria-label={muted ? "Ovozni yoqish" : "Ovozni o'chirish"}>
           {muted ? <VolumeX size={22} /> : <Volume2 size={22} />}
         </button>
@@ -113,7 +113,9 @@ export default function Shorts() {
   }, [refreshKey]);
 
   useEffect(() => {
-    if (activeVideo) recordWatchedVideo(activeVideo, userId);
+    const controller = new AbortController();
+    if (activeVideo) recordWatchedVideo(activeVideo, userId, controller.signal);
+    return () => controller.abort();
   }, [activeVideo, userId]);
 
   useEffect(() => {
@@ -185,7 +187,6 @@ export default function Shorts() {
     <div className="shorts-viewport">
       <nav className="short-feed-tools" aria-label="Shorts boshqaruvi">
         <button className="rail-btn" type="button" onClick={() => go(-1)} disabled={active === 0} aria-label="Oldingi"><ChevronUp size={22} /></button>
-        <button className="rail-btn" type="button" onClick={reload} disabled={loading} title="Shorts yangilash" aria-label="Shorts yangilash"><RefreshCw size={19} /></button>
         <button className="rail-btn" type="button" onClick={() => go(1)} disabled={active >= items.length - 1} aria-label="Keyingi"><ChevronDown size={22} /></button>
       </nav>
       <div className="shorts-feed" ref={box}>
@@ -200,6 +201,7 @@ export default function Shorts() {
           index={i}
           registerSlide={registerSlide}
           active={i === active}
+          commentsOpen={i === active && Boolean(drawer)}
           muted={i !== active || muted}
           onToggleMute={i === active ? toggleMute : undefined}
           onComments={setDrawer}

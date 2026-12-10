@@ -1,7 +1,7 @@
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { useDispatch, useSelector } from "react-redux";
-import { LogOut, Menu, RefreshCw, Search, Sparkles } from "lucide-react";
+import { LogOut, Menu, Search, Sparkles } from "lucide-react";
 import { logoutUser } from "../../redux/slices/authSlice";
 import Button from "../common/Button";
 import BrandLogo from "../common/BrandLogo";
@@ -12,17 +12,6 @@ export default function Header({ onMenu }) {
   const { user } = useSelector((s) => s.auth);
   const [q, setQ] = useState("");
   const [failedAvatar, setFailedAvatar] = useState("");
-
-  useEffect(() => {
-    const onRefreshShortcut = (event) => {
-      if ((event.ctrlKey || event.metaKey) && event.key.toLower?.() === "r") {
-        event.preventDefault();
-        window.location.reload();
-      }
-    };
-    window.addEventListener("keydown", onRefreshShortcut);
-    return () => window.removeEventListener("keydown", onRefreshShortcut);
-  }, []);
 
   const avatarSrc = user?.avatar || "";
 
@@ -47,7 +36,6 @@ export default function Header({ onMenu }) {
         <Button type="submit" variant="icon" aria-label="Qidirish"><Search size={18} /></Button>
       </form>
       <div className="nova-user">
-        <Button variant="icon" className="icon-btn" onClick={() => window.location.reload()} aria-label="Saytni yangilash" title="Saytni yangilash"><RefreshCw size={18} /></Button>
         <Link className="header-ai-link" to="/ai" title="AI yordamchi" aria-label="AI yordamchi">
           <Sparkles size={17} />
           <span>AI</span>

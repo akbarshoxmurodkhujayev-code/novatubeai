@@ -33,6 +33,10 @@ async function resolveSession(req, res, next, optional) {
     if (optional) return next();
     return res.status(403).json({ success: false, message: "Avval emailingizni tasdiqlang" });
   }
+  const expectedAccount = req.get("X-Expected-Account");
+  if (!optional && expectedAccount !== undefined && expectedAccount !== String(user._id)) {
+    return res.status(409).json({ success: false, message: "Hisob o‘zgardi. Sahifani qayta oching." });
+  }
   req.user = user;
   return next();
 }

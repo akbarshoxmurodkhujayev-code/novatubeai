@@ -34,7 +34,10 @@ export default function Layout() {
   const userId = user?._id || user?.id || "local";
   const previousPath = useRef(location.pathname);
   const [collapsed, setCollapsed] = useState(() => localStorage.getItem("nova-sidebar") === "collapsed");
-  useEffect(() => { dispatch(fetchSubs()); }, [dispatch]);
+  useEffect(() => {
+    const request = dispatch(fetchSubs());
+    return () => request.abort();
+  }, [dispatch, userId]);
 
   useEffect(() => {
     const activityKey = `newtube-last-activity:${userId}`;

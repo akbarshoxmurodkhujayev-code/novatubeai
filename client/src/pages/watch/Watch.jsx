@@ -50,7 +50,7 @@ function WatchVideo({ id }) {
       .then((r) => {
         if (controller.signal.aborted) return;
         setVideo(r.data.video);
-        recordWatchedVideo(r.data.video, userId);
+        recordWatchedVideo(r.data.video, userId, controller.signal);
       })
       .catch((e) => {
         if (!controller.signal.aborted) setError(e.response?.data?.message || "Video ma'lumotini yuklab bo'lmadi");

@@ -41,6 +41,7 @@ async function startServer() {
     return admin.seedAdmin;
   }, () => ({ outcome: "readable_and_initialized" }));
   await seedAdmin();
+  await runStartupStage("mongodb_video_archive_indexes", () => require("./models/VideoArchive").init());
 
   await runStartupStage("http_startup", async () => {
     const app = require("./app");

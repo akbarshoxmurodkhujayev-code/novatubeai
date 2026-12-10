@@ -1,73 +1,24 @@
-const STORAGE_KEY = "newtube.watch-history.v1";
-const CHANGE_EVENT = "newtube:watch-history-updated";
-const MAX_HISTORY_ITEMS = 200;
-const HISTORY_WINDOW_MS = 24 * 60 * 60 * 1000;
-const storageKey = (userId) => `${STORAGE_KEY}:${userId || "anonymous"}`;
+import api from "../api/api";
+import { isVideoLibraryOwner } from "./videoLibraryOwner";
 
-const isValidEntry = (item) =>
-  item
-  && typeof item.id === "string"
-  && /^[\w-]{11}$/.test(item.id)
-  && typeof item.title === "string"
-  && typeof item.viewedAt === "number";
+const path = "/social/history";
 
-const readStoredHistory = (userId) => {
-  try {
-    const stored = JSON.parse(localStorage.getItem(storageKey(userId)) || "[]");
-    return Array.isArray(stored) ? stored.filter(isValidEntry) : [];
-  } catch (error) {
-    console.error("Ko'rish tarixini o'qib bo'lmadi:", error);
-    return [];
-  }
-};
+export async function getWatchHistory(signal) {
+  const { data } = await api.get(path, { signal });
+  if (!Array.isArray(data.items) || !Number.isFinite(data.serverNow)) throw new Error("Invalid history");
+  const receivedAt = Date.now();
+  return data.items.map((video) => ({
+    ...video,
+    expiresLocallyAt: receivedAt + (Date.parse(video.expiresAt) - data.serverNow)
+  })).filter((video) => video.expiresLocallyAt > receivedAt);
+}
 
-const persistHistory = (items, userId) => {
-  try {
-    localStorage.setItem(storageKey(userId), JSON.stringify(items));
-    window.dispatchEvent(new Event(CHANGE_EVENT));
-  } catch (error) {
-    console.error("Ko'rish tarixini saqlab bo'lmadi:", error);
-  }
-};
+export function recordWatchedVideo(video, userId, signal) {
+  if (!isVideoLibraryOwner(userId) || !/^[\w-]{11}$/.test(video?.id || "")) return;
+  const { id, title, channelId, channelTitle, channelAvatar, thumb, duration, views, publishedAt } = video;
+  void api.post(path, { id, title, channelId, channelTitle, channelAvatar, thumb, duration, views, publishedAt },
+    { signal, headers: { "X-Expected-Account": userId } }).catch(() => {});
+}
 
-export const getWatchHistory = (userId) => {
-  const cutoff = Date.now() - HISTORY_WINDOW_MS;
-  const stored = readStoredHistory(userId);
-  const recent = stored
-    .filter((item) => item.viewedAt >= cutoff)
-    .sort((a, b) => b.viewedAt - a.viewedAt)
-    .slice(0, MAX_HISTORY_ITEMS);
-
-  if (recent.length !== stored.length) persistHistory(recent, userId);
-  return recent;
-};
-
-export const recordWatchedVideo = (video, userId) => {
-  if (!video || !/^[\w-]{11}$/.test(video.id || "")) return;
-
-  const item = {
-    id: video.id,
-    title: video.title || "Video",
-    channelId: video.channelId || "",
-    channelTitle: video.channelTitle || "",
-    channelAvatar: video.channelAvatar || "",
-    thumb: video.thumb || "",
-    duration: Number(video.duration) || 0,
-    publishedAt: video.publishedAt || "",
-    viewedAt: Date.now()
-  };
-  const cutoff = Date.now() - HISTORY_WINDOW_MS;
-  const updated = [
-    item,
-    ...readStoredHistory(userId).filter((entry) => entry.id !== item.id && entry.viewedAt >= cutoff)
-  ].slice(0, MAX_HISTORY_ITEMS);
-
-  persistHistory(updated, userId);
-};
-
-export const clearWatchHistory = (userId) => persistHistory([], userId);
-
-export const removeWatchHistoryItem = (videoId, userId) =>
-  persistHistory(readStoredHistory(userId).filter((item) => item.id !== videoId), userId);
-
-export const watchHistoryChangeEvent = CHANGE_EVENT;
+export const clearWatchHistory = (signal) => api.delete(path, { signal });
+export const removeWatchHistoryItem = (videoId, signal) => api.delete(path + "/" + videoId, { signal });

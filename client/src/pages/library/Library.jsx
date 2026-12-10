@@ -14,37 +14,26 @@ import {
   removeSavedVideo,
   savedVideosChangeEvent
 } from "../../utils/savedVideos";
-import {
-  clearWatchHistory,
-  getWatchHistory,
-  removeWatchHistoryItem,
-  watchHistoryChangeEvent
-} from "../../utils/watchHistory";
+import useWatchArchive from "../../hooks/useWatchArchive";
 
 export default function Library() {
   const userId = useSelector((state) => state.auth.user?.id);
   const [tab, setTab] = useState("history");
-  const [history, setHistory] = useState(() => getWatchHistory(userId));
+  const archive = useWatchArchive();
+  const history = archive.items;
   const [savedVideos, setSavedVideos] = useState(() => getSavedVideos(userId));
   const [downloadList, setDownloadList] = useState(() => getDownloadList(userId));
 
   useEffect(() => {
-    const refreshHistory = () => setHistory(getWatchHistory(userId));
     const refreshSaved = () => setSavedVideos(getSavedVideos(userId));
     const refreshDownloadList = () => setDownloadList(getDownloadList(userId));
-    window.addEventListener(watchHistoryChangeEvent, refreshHistory);
     window.addEventListener(savedVideosChangeEvent, refreshSaved);
     window.addEventListener(downloadListChangeEvent, refreshDownloadList);
-    window.addEventListener("storage", refreshHistory);
     window.addEventListener("storage", refreshSaved);
     window.addEventListener("storage", refreshDownloadList);
-    const expiryTimer = window.setInterval(refreshHistory, 60_000);
     return () => {
-      window.clearInterval(expiryTimer);
-      window.removeEventListener(watchHistoryChangeEvent, refreshHistory);
       window.removeEventListener(savedVideosChangeEvent, refreshSaved);
       window.removeEventListener(downloadListChangeEvent, refreshDownloadList);
-      window.removeEventListener("storage", refreshHistory);
       window.removeEventListener("storage", refreshSaved);
       window.removeEventListener("storage", refreshDownloadList);
     };
@@ -72,19 +61,18 @@ export default function Library() {
 
       {tab === "history" && (
         <>
-          {history.length > 0 && <button className="btn ghost library-clear" onClick={() => { clearWatchHistory(userId); setHistory([]); }}>Tarixni tozalash</button>}
+          {history.length > 0 && <button className="btn ghost library-clear" onClick={() => archive.remove()}>Tarixni tozalash</button>}
+          {archive.error && <p role="alert">{archive.error} <button className="btn ghost" onClick={archive.retry}>Qayta urinish</button></p>}
+          {archive.status === "loading" && !archive.error && <p role="status">Tarix yuklanmoqda…</p>}
           {history.length === 0
-            ? <p className="nova-empty">Oxirgi 24 soatda ko‘rilgan videolar yo‘q.</p>
+            ? archive.status === "ready" && !archive.error && <p className="nova-empty">Oxirgi 24 soatda ko‘rilgan videolar yo‘q.</p>
             : <div className="grid library-grid">
               {history.map((video) => (
                 <div className="library-history-item" key={video.id}>
                   <VideoCard v={video} />
                   <div className="library-history-footer">
-                    <span className="muted">Ko‘rilgan: {new Intl.DateTimeFormat("uz-UZ", { hour: "2-digit", minute: "2-digit" }).format(video.viewedAt)}</span>
-                    <button className="icon-btn" type="button" aria-label="Tarixdan olib tashlash" title="Tarixdan olib tashlash" onClick={() => {
-                      removeWatchHistoryItem(video.id, userId);
-                      setHistory((items) => items.filter((item) => item.id !== video.id));
-                    }}><Trash2 size={17} /></button>
+                    <span className="muted">Ko‘rilgan: {new Intl.DateTimeFormat("uz-UZ", { hour: "2-digit", minute: "2-digit" }).format(new Date(video.viewedAt))}</span>
+                    <button className="icon-btn" type="button" aria-label="Tarixdan olib tashlash" title="Tarixdan olib tashlash" onClick={() => archive.remove(video.id)}><Trash2 size={17} /></button>
                   </div>
                 </div>
               ))}

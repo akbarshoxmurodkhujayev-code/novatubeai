@@ -33,7 +33,7 @@ Yangi hisobning username’i ism yoki taxallusdan avtomatik yaratiladi. Shu user
 - Shorts: YouTube'dagidek vertikal lenta (scroll, strelka tugmalari, ovoz)
 - Like, izoh, obuna (MongoDB'da saqlanadi)
 - Profil sahifasidan JPG, PNG yoki WebP formatida rasm tanlab, avatar sifatida saqlash mumkin; brauzer rasmni siqadi va server tekshirib saqlaydi (350 KB gacha)
-- Kutubxona: oxirgi 24 soatda ko'rilgan video va Shorts tarixi, keyinroq ko'rish uchun saqlangan videolar va "Yuklab olishlar" ro'yxati; brauzerda foydalanuvchi bo'yicha saqlanadi
+- Kutubxona: oxirgi 24 soatdagi video va Shorts tarixi MongoDB'da hisob bo‘yicha saqlanadi. Saqlangan videolar va yuklab olishlar ro‘yxati shu brauzerda hisob ID’si bo‘yicha ajratiladi.
 - "Yuklab olishlar" hozircha faqat video ro'yxatini saqlaydi, video faylini yuklab olish yoki offline ko'rish imkoniyati keyinroq qo'shiladi
 - AI yordamchi: har qanday savol; video sahifasida shu video haqida so'rash
 - Admin panel (/admin): statistika, foydalanuvchilar, izohlar moderatsiyasi
@@ -66,6 +66,16 @@ OpenRouter chat javoblarini oqimda yuboradi. Anthropic bilan ayni chat javobi ta
 ### Render’da email
 
 Render xizmatining **Environment** bo‘limida `BREVO_API_KEY` uchun Brevo API kalitini va `EMAIL_FROM` uchun o‘sha Brevo hisobidagi tasdiqlangan yuboruvchini kiriting. `EMAIL_FROM` oddiy email yoki `NewTube AI <sender@example.com>` shaklida bo‘lishi mumkin. `CLIENT_URL` ro‘yxatiga `https://novatubeai.netlify.app` originini kiriting. Ilova xatlarni Brevo Transactional API’ga HTTPS orqali yuboradi va javob uchun 15 soniya kutadi. Avvalgi `SMTP_*` qiymatlari ishlatilmaydi.
+
+### Video tarixi va eski yozuvlar
+
+Backend ishga tushganda `videoarchives` kolleksiyasi va indekslari tayyorlanadi. MongoDB 5.0 yoki yangiroq versiyasi hamda ilova bazasida yozish, kolleksiya va indeks yaratish huquqi kerak. `expiresAt` indeksi faqat video tarixi hujjatlariga qo‘llanadi. API muddati tugagan yozuvlarni TTL tozalash vaqtidan qat’i nazar chiqarib tashlaydi.
+
+Avvalgi versiyada video tarixi brauzerda saqlangan. Brauzer soati yoki egasi tasdiqlanmagan yozuvlar yangi arxivga ko‘chirilmaydi. Saqlangan videolar va yuklab olishlarning mavjud, aniq hisob ID’siga bog‘langan yozuvlari o‘qiladi.
+
+Agar alohida muhitda tarixning maxsus server nusxasi mavjud bo‘lsa, avval MongoDB zaxirasini alohida sinov bazasiga tiklang. Sinovda manba hisob ID’sini `users._id` bilan, asl `viewedAt` qiymatini esa server yaratgan BSON sana bilan tekshiring. Faqat `viewedAt <= hozir` va `viewedAt + 24 soat > hozir` shartlariga mos yozuvlarni ko‘chirish rejasiga kiriting. Bir hisob va video uchun eng so‘nggi yozuvni tanlang, `expiresAt` qiymatini asl `viewedAt` ustiga 24 soat qo‘shib hisoblang va mavjud yangiroq arxiv yozuvini saqlang. Egasi yoki sanasi tasdiqlanmagan yozuvlarni hisobotga kiriting. Sinovda hisoblar bo‘yicha sonlar va 24 soatlik chegarani solishtiring. Bu repoda bunday server manbasi aniqlanmadi. Import faqat alohida, tekshirilgan migratsiya orqali bajariladi.
+
+### Email tasdiqlash
 
 Email boshqa qurilmada tasdiqlanganda kutish sahifasi `POST /api/auth/registration-status` orqali holatni aniqlab, kirish sahifasiga o‘tadi. Avvalgi parol va bir martalik havola tasdiqlash uchun kerak. Sessiya login orqali ochiladi. `POST /api/auth/registration-resend` kutish sahifasidagi maxfiy identifikator orqali havolani yangilaydi. Identifikatorning faqat xeshi serverda saqlanadi va u 24 soatdan keyin yaroqsiz bo‘ladi. Email havolasi 30 daqiqa amal qiladi.
 

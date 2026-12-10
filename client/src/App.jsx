@@ -2,6 +2,7 @@ import { lazy, Suspense, useEffect } from "react";
 import { Routes, Route, Navigate } from "react-router-dom";
 import { useDispatch, useSelector } from "react-redux";
 
+import { accountChangeKey } from "./api/accountScope";
 import { getMe } from "./redux/slices/authSlice";
 import ProtectedRoute from "./components/common/ProtectedRoute";
 import Loader from "./components/common/Loader";
@@ -31,7 +32,17 @@ function App() {
   const user = useSelector((state) => state.auth.user);
 
   useEffect(() => {
-    dispatch(getMe());
+    let request = dispatch(getMe({ refresh: true }));
+    function refresh(event) {
+      if (event.key !== accountChangeKey) return;
+      request.abort();
+      request = dispatch(getMe({ refresh: true }));
+    }
+    window.addEventListener("storage", refresh);
+    return () => {
+      request.abort();
+      window.removeEventListener("storage", refresh);
+    };
   }, [dispatch]);
 
 

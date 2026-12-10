@@ -1,6 +1,8 @@
+import { isVideoLibraryOwner } from "./videoLibraryOwner.js";
+
 const STORAGE_KEY = "newtube.saved-videos.v1";
 const CHANGE_EVENT = "newtube:saved-videos-updated";
-const storageKey = (userId) => `${STORAGE_KEY}:${userId || "anonymous"}`;
+const storageKey = (userId) => `${STORAGE_KEY}:${userId}`;
 
 const isValidVideo = (video) =>
   video
@@ -9,6 +11,7 @@ const isValidVideo = (video) =>
   && typeof video.title === "string";
 
 const readSavedVideos = (userId) => {
+  if (!isVideoLibraryOwner(userId)) return [];
   try {
     const stored = JSON.parse(localStorage.getItem(storageKey(userId)) || "[]");
     return Array.isArray(stored) ? stored.filter(isValidVideo) : [];
@@ -19,6 +22,7 @@ const readSavedVideos = (userId) => {
 };
 
 const persistSavedVideos = (videos, userId) => {
+  if (!isVideoLibraryOwner(userId)) return false;
   try {
     localStorage.setItem(storageKey(userId), JSON.stringify(videos));
     window.dispatchEvent(new Event(CHANGE_EVENT));

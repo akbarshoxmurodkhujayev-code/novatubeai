@@ -1,7 +1,9 @@
+import { isVideoLibraryOwner } from "./videoLibraryOwner.js";
+
 const STORAGE_KEY = "newtube.download-list.v1";
 const CHANGE_EVENT = "newtube:download-list-updated";
 const MAX_ITEMS = 200;
-const storageKey = (userId) => `${STORAGE_KEY}:${userId || "anonymous"}`;
+const storageKey = (userId) => `${STORAGE_KEY}:${userId}`;
 
 const isValidVideo = (video) =>
   video
@@ -10,6 +12,7 @@ const isValidVideo = (video) =>
   && typeof video.title === "string";
 
 const readDownloadList = (userId) => {
+  if (!isVideoLibraryOwner(userId)) return [];
   try {
     const stored = JSON.parse(localStorage.getItem(storageKey(userId)) || "[]");
     return Array.isArray(stored) ? stored.filter(isValidVideo) : [];
@@ -20,6 +23,7 @@ const readDownloadList = (userId) => {
 };
 
 const persistDownloadList = (videos, userId) => {
+  if (!isVideoLibraryOwner(userId)) return false;
   try {
     localStorage.setItem(storageKey(userId), JSON.stringify(videos));
     window.dispatchEvent(new Event(CHANGE_EVENT));

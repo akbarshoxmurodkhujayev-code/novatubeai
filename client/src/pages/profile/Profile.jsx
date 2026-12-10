@@ -1,8 +1,9 @@
 import { useRef, useState } from "react";
+import { Link } from "react-router-dom";
 import { ImagePlus } from "lucide-react";
 import { useDispatch, useSelector } from "react-redux";
 import api from "../../api/api";
-import { updateSessionUser } from "../../redux/slices/authSlice";
+import { logoutUser, updateSessionUser } from "../../redux/slices/authSlice";
 
 const MAX_IMAGE_SIZE = 350 * 1024;
 const MAX_FILE_SIZE = 8 * 1024 * 1024;
@@ -89,6 +90,10 @@ export default function Profile() {
   return (
     <>
       <h2 className="title">Profil</h2>
+      <div className="profile-account-actions">
+        {user?.role === "admin" && <Link className="btn ghost" to="/admin">Administrator paneli</Link>}
+        <button className="btn ghost" type="button" onClick={() => dispatch(logoutUser())}>Hisobdan chiqish</button>
+      </div>
       <form className="panel profile-panel" onSubmit={save}>
         <div className="profile-image-control">
           {form.avatar

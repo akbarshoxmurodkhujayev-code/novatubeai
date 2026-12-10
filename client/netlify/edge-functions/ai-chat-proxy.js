@@ -1,5 +1,5 @@
 const target = "https://newtubeai-backend.onrender.com/api/ai/chat";
-const requestHeaders = ["accept", "content-type", "content-encoding", "cookie", "origin", "referer", "sec-fetch-site"];
+const requestHeaders = ["accept", "content-type", "content-encoding", "cookie", "origin", "referer", "sec-fetch-site", "x-expected-account"];
 
 export default async (request) => {
   if (request.method !== "POST") return;

@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { useSelector } from "react-redux";
-import { ChevronRight, RefreshCw, Sparkles, Zap } from "lucide-react";
+import { ChevronRight, Sparkles, Zap } from "lucide-react";
 import useSmartFeed from "../../hooks/useSmartFeed";
 import useFeedPull from "../../hooks/useFeedPull";
 import VideoGrid from "../../components/video/VideoGrid";
@@ -86,7 +86,6 @@ export default function Home() {
       </section>
 
       <div className="chips">
-        <Button variant="filter" onClick={feed.reload} disabled={feed.loading}><RefreshCw size={15} /> Yangilash</Button>
         {chips.map((c) => (
           <Button key={c.label} variant="filter" className={c.label === cat.label ? "on" : ""} onClick={() => setCat(c)}>{c.label}</Button>
         ))}

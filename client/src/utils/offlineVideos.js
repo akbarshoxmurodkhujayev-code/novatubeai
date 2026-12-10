@@ -1,17 +1,20 @@
+import { isVideoLibraryOwner } from "./videoLibraryOwner";
 import { API_BASE_URL } from "../api/api";
 
 const DB_NAME = "newtube-offline-videos";
 const STORE_NAME = "videos";
-const DB_VERSION = 1;
+const DB_VERSION = 2;
+const OWNER_INDEX = "ownerId";
 const MAX_FILE_SIZE = 250 * 1024 * 1024;
 
 const openDatabase = () => new Promise((resolve, reject) => {
   const request = indexedDB.open(DB_NAME, DB_VERSION);
   request.onupgradeneeded = () => {
     const database = request.result;
-    if (!database.objectStoreNames.contains(STORE_NAME)) {
-      database.createObjectStore(STORE_NAME, { keyPath: "id" });
-    }
+    const store = database.objectStoreNames.contains(STORE_NAME)
+      ? request.transaction.objectStore(STORE_NAME)
+      : database.createObjectStore(STORE_NAME, { keyPath: "id" });
+    if (!store.indexNames.contains(OWNER_INDEX)) store.createIndex(OWNER_INDEX, "userId");
   };
   request.onsuccess = () => resolve(request.result);
   request.onerror = () => reject(request.error || new Error("Offline kutubxonasini ochib bo'lmadi."));
@@ -52,7 +55,7 @@ const resolveAllowedUrl = (video) => {
 };
 
 export const saveOfflineVideo = async (video, userId) => {
-  if (!userId) throw new Error("Offline saqlash uchun tizimga kiring.");
+  if (!isVideoLibraryOwner(userId)) throw new Error("Offline saqlash uchun tizimga kiring.");
   const url = resolveAllowedUrl(video);
   const response = await fetch(url, { credentials: "include" });
   if (!response.ok) throw new Error(`Video faylini yuklab bo'lmadi (${response.status}).`);
@@ -85,9 +88,12 @@ export const saveOfflineVideo = async (video, userId) => {
 };
 
 export const getOfflineVideos = async (userId) => {
-  if (!userId) return [];
-  const records = await withStore("readonly", (store) => store.getAll());
-  return records.filter((record) => record.userId === userId);
+  if (!isVideoLibraryOwner(userId)) return [];
+  const records = await withStore("readonly", (store) => store.index(OWNER_INDEX).getAll(userId));
+  return records.filter((record) => record.id === `${userId}:${record.videoId}`);
 };
 
-export const deleteOfflineVideo = (id) => withStore("readwrite", (store) => store.delete(id));
+export function deleteOfflineVideo(videoId, userId) {
+  if (!isVideoLibraryOwner(userId) || !/^[\w-]{11}$/.test(videoId || "")) return Promise.resolve();
+  return withStore("readwrite", (store) => store.delete(`${userId}:${videoId}`));
+}

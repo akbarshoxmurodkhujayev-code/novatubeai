@@ -4,12 +4,12 @@ import { Compass, History, Sparkles, Shield, User, Users, Zap } from "lucide-rea
 import ChannelAvatar from "../video/ChannelAvatar";
 
 const links = [
-  ["/", "Bosh sahifa", Compass],
-  ["/shorts", "Shorts", Zap],
-  ["/subscriptions", "Obunalar", Users],
-  ["/library", "Kutubxona", History],
-  ["/ai", "AI yordamchi", Sparkles],
-  ["/profile", "Profil", User]
+  ["/", "Bosh sahifa", "Asosiy", Compass],
+  ["/shorts", "Shorts", "Shorts", Zap],
+  ["/subscriptions", "Obunalar", "Obunalar", Users],
+  ["/library", "Kutubxona", "Kutubxona", History],
+  ["/ai", "AI yordamchi", "AI", Sparkles],
+  ["/profile", "Profil", "Profil", User]
 ];
 
 const cls = ({ isActive }) => (isActive ? "active" : "");
@@ -21,10 +21,14 @@ export default function Sidebar() {
   return (
     <aside className="nova-sidebar">
       <nav>
-        {links.map(([to, label, Icon]) => (
-          <NavLink key={to} to={to} end={to === "/"} className={cls}><Icon size={20} /><span>{label}</span></NavLink>
+        {links.map(([to, label, mobileLabel, Icon]) => (
+          <NavLink key={to} to={to} end={to === "/"} className={cls} aria-label={label}>
+            <Icon size={20} aria-hidden="true" />
+            <span className="nav-label-desktop">{label}</span>
+            <span className="nav-label-mobile">{mobileLabel}</span>
+          </NavLink>
         ))}
-        {user?.role === "admin" && <NavLink to="/admin" className={cls}><Shield size={20} /><span>Admin</span></NavLink>}
+        {user?.role === "admin" && <NavLink to="/admin" className={(state) => `nav-admin ${cls(state)}`}><Shield size={20} /><span>Admin</span></NavLink>}
       </nav>
       {subs.length > 0 && (
         <div className="side-subs">

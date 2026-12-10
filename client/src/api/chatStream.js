@@ -1,12 +1,17 @@
 import api, { AI_REQUEST_TIMEOUT } from "./api";
+import { accountRequestScope } from "./accountScope";
 
 export default async function streamChat(body, { signal, onDelta }) {
+  const scope = accountRequestScope(AbortSignal.any([signal, AbortSignal.timeout(AI_REQUEST_TIMEOUT)]));
   const response = await fetch(api.getUri({ url: "/ai/chat" }), {
     method: "POST",
     credentials: "include",
-    headers: { "Content-Type": "application/json", Accept: "application/x-ndjson" },
+    headers: {
+      "Content-Type": "application/json", Accept: "application/x-ndjson",
+      ...(scope.accountId ? { "X-Expected-Account": scope.accountId } : {})
+    },
     body: JSON.stringify(body),
-    signal: AbortSignal.any([signal, AbortSignal.timeout(AI_REQUEST_TIMEOUT)])
+    signal: scope.signal
   });
 
   if (!response.headers.get("Content-Type")?.includes("application/x-ndjson")) {
